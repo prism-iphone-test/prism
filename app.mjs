@@ -9191,10 +9191,70 @@ seed.addEventListener('input', update);
 form.addEventListener('submit', event => event.preventDefault());
 output.addEventListener('focus', () => output.select());
 update();
-if ('serviceWorker' in navigator) {
-navigator.serviceWorker.register(new URL('./prism-offline.mjs', location.href), {
+const serviceWorker = navigator.serviceWorker;
+const registration = serviceWorker?.register(new URL('./prism-offline.mjs', location.href), {
 type: 'module', updateViaCache: 'none',
-}).catch(error => console.warn('PRISM offline registration failed', error));
+}).catch(() => null);
+const checkUpdate = document.getElementById('check-update');
+const updateStatus = document.getElementById('update-status');
+
+if (checkUpdate) {
+const updateDeadlineMs = 12000;
+const timed = async work => {
+let timer;
+try {
+return await Promise.race([work, new Promise((_, reject) => {
+timer = setTimeout(() => reject(new Error('Update timed out')), updateDeadlineMs);
+})]);
+} finally {
+clearTimeout(timer);
+}
+};
+
+checkUpdate.addEventListener('click', async () => {
+if (navigator.onLine === false) {
+updateStatus.textContent = 'Offline. Connect to check for an update.';
+return;
+}
+checkUpdate.disabled = true;
+updateStatus.textContent = 'Checking for an update…';
+let reg, worker, onFound, onState;
+try {
+reg = await timed(registration);
+if (!reg || !serviceWorker.controller) throw new Error('Offline setup is unavailable');
+if (!reg.waiting) {
+await timed(new Promise((resolve, reject) => {
+const watch = () => {
+if (worker || !reg.installing) return;
+worker = reg.installing;
+updateStatus.textContent = 'Installing and verifying update…';
+onState = () => {
+if (worker.state === 'installed' || worker.state === 'activated') resolve();
+if (worker.state === 'redundant') reject(new Error('Update install failed'));
+};
+worker.addEventListener('statechange', onState);
+onState();
+};
+onFound = watch;
+reg.addEventListener('updatefound', onFound);
+watch();
+reg.update().then(() => {
+watch();
+if (!worker) resolve();
+}, reject);
+}));
+}
+updateStatus.textContent = reg.waiting
+? 'Update verified and ready. Close all PRISM pages and windows, then reopen PRISM.'
+: 'No new update.';
+} catch {
+updateStatus.textContent = 'Could not check or verify the update. The current setup is still available.';
+} finally {
+if (onFound) reg.removeEventListener('updatefound', onFound);
+if (onState) worker.removeEventListener('statechange', onState);
+checkUpdate.disabled = false;
+}
+});
 }
 return {};
 };
