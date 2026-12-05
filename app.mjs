@@ -1,8 +1,8 @@
 const m=[];const t=[];const load=i=>t[i]??=m[i]();
 m[0]=()=>{
 
-const {getDaylightPreset}=load(19);
-const {SHARED_OCEAN_HORIZON_GLSL}=load(25);
+const {getDaylightPreset}=load(20);
+const {SHARED_OCEAN_HORIZON_GLSL}=load(26);
 
 const CLOUD_SKY_MODEL = Object.freeze({
 kind: 'depth-occluded-analytic-cloud-sky',
@@ -363,7 +363,7 @@ return {CLOUD_SKY_MODEL,CLOUD_SKY_PRESETS,getCloudSkyPreset,normalizeCloudPhase,
 };
 m[1]=()=>{
 
-const {heightAt, terrainY}=load(41);
+const {heightAt, terrainY}=load(42);
 const {controlShaders}=load(15);
 
 const FINE_CELLS = 32;
@@ -2335,10 +2335,10 @@ return {createTerrainTrailRenderer};
 };
 m[5]=()=>{
 
-const {heightAt}=load(41);
+const {heightAt}=load(42);
 const {createTerrainMesh}=load(8);
 const {createSettlement}=load(13);
-const {createVegetationGroundSampler}=load(33);
+const {createVegetationGroundSampler}=load(34);
 
 const MAX_TRAIL_SEGMENTS = 32;
 const TRAIL_HALF_WIDTH = 0.010;
@@ -2844,10 +2844,26 @@ avoidsBuildings: samplesInsidePaintedBand === 0 && minBuildingClearance >= TRAIL
 return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAIL_PAINTED_HALF_WIDTH,BUILDING_CLEARANCE_MARGIN,REQUIRED_BUILDING_CLEARANCE,MIN_TRAIL_ELEVATION,GRID_STEP_SLOPE_HEURISTIC,TRAIL_GRADING_MODEL,distanceToBuildingFootprint,minClearanceToBuildings,segmentIntersectsInflatedOBB,createTerrainTrail,groundTrailToTerrain};
 };
 m[6]=()=>{
-const {createTerrainResidency}=load(31);
+const {createTerrainResidency}=load(32);
 const {controlShaders}=load(15);
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false }) {
+class TerrainAllocationError extends Error {}
+
+function createTerrainUploadRecovery() {
+let used = false, stopped = false;
+return {
+reset() { used = false; stopped = false; },
+stopped() { return stopped; },
+canRetry(error) {
+if (!(error instanceof TerrainAllocationError)) return false;
+if (used) { stopped = true; return false; }
+used = true;
+return true;
+},
+};
+}
+
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null }) {
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
@@ -2894,6 +2910,7 @@ if (slot.ownsIndex&&slot.ib) gl.deleteBuffer(slot.ib);
 }
 }
 const pool = createTerrainResidency({
+selectVariant,
 createTile(id) {
 const {vertices,indices} = buildMesh(id);
 if (!(vertices instanceof Float32Array) || vertices.length%4 ||
@@ -2907,7 +2924,12 @@ try {
 slot.vao = gl.createVertexArray();
 slot.vb = gl.createBuffer();
 slot.ib = shared?.buffer??gl.createBuffer();
-if (!slot.vao || !slot.vb || !slot.ib) throw new Error('Could not allocate terrain tile');
+if (!slot.vao || !slot.vb || !slot.ib) {
+const code = gl.getError();
+if (!gl.isContextLost() && (code === gl.NO_ERROR || code === gl.OUT_OF_MEMORY))
+throw new TerrainAllocationError('Could not allocate terrain tile');
+throw new Error('Could not allocate terrain tile');
+}
 gl.bindVertexArray(slot.vao);
 gl.bindBuffer(gl.ARRAY_BUFFER,slot.vb);
 gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
@@ -2915,7 +2937,10 @@ gl.enableVertexAttribArray(0);
 gl.vertexAttribPointer(0,4,gl.FLOAT,false,16,0);
 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,slot.ib);
 if(slot.ownsIndex)gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
-if (gl.isContextLost() || gl.getError()!==gl.NO_ERROR) throw new Error('Failed to upload terrain tile');
+if (gl.isContextLost()) throw new Error('Failed to upload terrain tile');
+const code = gl.getError();
+if (code === gl.OUT_OF_MEMORY) throw new TerrainAllocationError('Failed to upload terrain tile');
+if (code !== gl.NO_ERROR) throw new Error('Failed to upload terrain tile');
 } catch (e) {
 release(slot);
 throw e;
@@ -2929,6 +2954,7 @@ slot.ownsIndex=false;
 }
 }
 slot.count=indices.length;
+if(selectVariant)slot.variant=id.variant;
 slot.bytes=vertices.byteLength + (slot.ownsIndex?indices.byteLength:0);
 bytes+=slot.bytes;
 uploads++;
@@ -2944,7 +2970,7 @@ released++;
 gl.enable(gl.DEPTH_TEST);
 gl.clearColor(.37,.54,.62,1);
 return {
-request(x,z) { return pool.request(x,z); },
+request(x,z,plan) { return pool.request(x,z,plan); },
 activeCenter: () => pool.activeCenter(),
 step(budget) {
 if (gl.isContextLost()) return null;
@@ -2970,6 +2996,10 @@ return !gl.isContextLost() && gl.getError()===gl.NO_ERROR;
 stats: () => ({
 residentTiles:pool.retainedCount(),visibleTiles:pool.visible().length,
 bytes:bytes+sharedIndexBytes,uploads,released,
+...(selectVariant?{
+drawnTriangles:pool.visible().reduce((sum,tile)=>sum+tile.count/3,0),
+fineTiles:pool.visible().filter(tile=>tile.variant==='fine').length,
+}:{}),
 ...(shareIndices?{indexUploads,sharedIndexBytes}:{}),
 }),
 dispose() {
@@ -2985,14 +3015,14 @@ sharedIndexBytes=0;
 }
 };
 }
-return {createTerrainWindowRenderer};
+return {createTerrainUploadRecovery,createTerrainWindowRenderer};
 };
 m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
 const {createRenderer}=load(15);
 const {createSettlement}=load(13);
-const {addSettlementControl}=load(39);
-const {seedFromSearch}=load(27);
+const {addSettlementControl}=load(40);
+const {seedFromSearch}=load(28);
 
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),quality=document.querySelector('#quality'),settlementButton=document.querySelector('#settlement');
 function setStatus(text){if(status.textContent!==text)status.textContent=text;}
@@ -3002,9 +3032,9 @@ const lightingLab=params.get('lighting')==='1';
 const instances=!lightingLab&&params.get('instances')==='1';
 const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
-const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(29)):null;
+const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(30)):null;
 let terrainInspector;
-const profilerModule=composedWorld&&params.get('profile')==='1'?await Promise.resolve(load(17)):null;
+const profilerModule=composedWorld&&params.get('profile')==='1'?await Promise.resolve(load(18)):null;
 let coastalProfiler;
 const skyMode=composedWorld&&params.get('sky')==='1';
 const skyModule=skyMode?await Promise.resolve(load(0)):null;
@@ -3013,11 +3043,11 @@ const vegetation=composedWorld||(!lightingLab&&!instances&&!shadowMode&&params.g
 const waterMode=composedWorld||(!lightingLab&&!instances&&!shadowMode&&!vegetation&&params.get('water')==='1');
 const roofMode=!lightingLab&&!instances&&!shadowMode&&!vegetation&&!waterMode&&params.get('roofs')==='1';
 const smokeMode=roofMode&&params.get('smoke')==='1';
-const smokeModule=smokeMode?await Promise.resolve(load(20)):null;
+const smokeModule=smokeMode?await Promise.resolve(load(21)):null;
 const windMode=composedWorld&&params.get('wind')==='1';
 const waveMode=composedWorld&&params.get('waves')==='1';
 const motionMode=windMode||waveMode||smokeMode;
-const windClockModule=motionMode?await Promise.resolve(load(24)):null;
+const windClockModule=motionMode?await Promise.resolve(load(25)):null;
 let windClock,windTick=null,windButton,waveButton,smokeButton,windRequested=false,waveRequested=false,smokeRequested=false,windPreference;
 let smokePacket,smokePass,smokeFailure=null,smokeState={phase:0,intensity:0};
 function paintEnvironment(phase){
@@ -3061,19 +3091,20 @@ const trailMode=!lightingLab&&!instances&&!shadowMode&&!vegetation&&!waterMode&&
 const trailModule=trailMode?await Promise.resolve(load(5)):null;
 const trailRendererModule=trailMode?await Promise.resolve(load(4)):null;
 const roofModule=roofMode?await Promise.resolve(load(3)):null;
-const instanceModule=instances?await Promise.resolve(load(22)):null;
+const instanceModule=instances?await Promise.resolve(load(23)):null;
 const shadowModule=shadowMode?await Promise.resolve(load(2)):null;
-const vegetationModule=vegetation?await Promise.resolve(load(35)):null;
-const waterModule=waterMode?await Promise.resolve(load(37)):null;
+const vegetationModule=vegetation?await Promise.resolve(load(36)):null;
+const waterModule=waterMode?await Promise.resolve(load(38)):null;
 const riverMode=(composedWorld||waterMode)&&params.get('river')==='1';
-const riverModule=riverMode?await Promise.resolve(load(26)):null;
+const riverModule=riverMode?await Promise.resolve(load(27)):null;
 const contactMode=composedWorld&&params.get('contact')==='1';
-const contactModule=contactMode?await Promise.resolve(load(18)):null;
+const contactModule=contactMode?await Promise.resolve(load(19)):null;
 const groundMode=composedWorld&&params.get('ground')==='1';
 const facadeMode=composedWorld&&params.get('facades')==='1';
-const facadeModule=facadeMode?await Promise.resolve(load(28)):null;
+const facadeModule=facadeMode?await Promise.resolve(load(29)):null;
 const showcaseMode=composedWorld&&params.get('showcase')==='1';
-let waterEnabled=waterMode,riverData,riverEnabled=riverMode,riverButton,contactMask,contactEnabled=contactMode,contactButton,groundEnabled=groundMode,groundButton,facadesEnabled=facadeMode,facadeButton;
+const castShadowsMode=composedWorld&&!atmosphereMode&&params.get('castshadows')==='1';
+let waterEnabled=waterMode,riverData,riverEnabled=riverMode,riverButton,contactMask,contactEnabled=contactMode,contactButton,groundEnabled=groundMode,groundButton,facadesEnabled=facadeMode,facadeButton,castShadowsEnabled=castShadowsMode,castShadowButton,castShadowFailure=null;
 let atmospherePreset=atmosphereMode?(atmosphereParam==='clear'?'clear':'mist'):null;
 let shadowsEnabled=shadowMode;
 const shadowProfile=()=>quality.value==='48'?'efficient':'detailed';
@@ -3082,7 +3113,7 @@ let lightPreset=0,lightButton;
 const seed=seedFromSearch(params),camera=showcaseMode?{yaw:.72,pitch:.44,radius:2.05}:{yaw:.65,pitch:.70,radius:3.15};
 if(showcaseMode){document.body.classList.add('showcase');const h1=document.querySelector('header h1');if(h1)h1.textContent='Coastal Showcase';}
 const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v));
-let renderer,mesh,frame=0,lost=false,frames=0,settlement=roofMode||trailMode||contactMode||facadeMode,props,instancePacket,vegetationLayout,vegetationPacket,vegetationTerrain;
+let renderer,mesh,frame=0,lost=false,frames=0,settlement=roofMode||trailMode||contactMode||facadeMode||castShadowsMode,props,instancePacket,vegetationLayout,vegetationPacket,vegetationTerrain;
 function syncContactShade(){
 if(!contactMode)return;
 const active=settlement&&contactEnabled&&Boolean(contactMask&&contactMask.nonZeroTexels>0);
@@ -3101,6 +3132,18 @@ if(facadeButton){
 facadeButton.disabled=!settlement;
 facadeButton.setAttribute('aria-pressed',String(active));
 facadeButton.title=settlement?'':'Enable Settlement to show facades.';
+}
+}
+function syncCastShadows(){
+if(!castShadowsMode)return;
+const requested=settlement&&castShadowsEnabled;
+const res=renderer?.setCastShadows?.(requested,shadowProfile());
+castShadowFailure=res?.failed?res.failure:null;
+const active=Boolean(res?.active);
+if(castShadowButton){
+castShadowButton.disabled=!settlement||Boolean(castShadowFailure);
+castShadowButton.setAttribute('aria-pressed',String(active));
+castShadowButton.title=castShadowFailure||(settlement?'':'Enable Settlement to show cast shadows.');
 }
 }
 function syncInstances(){
@@ -3169,11 +3212,23 @@ skyFailure=error instanceof Error?error.message:String(error);
 }
 }
 coastalProfiler?.afterDraw(timestamp,ok);
+if(castShadowsMode){
+const cs=renderer?.getCastShadowStats?.();
+if(cs?.failed&&!castShadowFailure){
+castShadowFailure=cs.failure;
+if(castShadowButton){
+castShadowButton.disabled=true;
+castShadowButton.setAttribute('aria-pressed','false');
+castShadowButton.title=castShadowFailure;
+}
+}
+}
 if(ok){
 canvas.dataset.frames=String(++frames);
 let line=`WebGL 2 · ${mesh.indices.length/3+(renderer.settlementTriangles??0)+(renderer.vegetationTriangles??0)+(roofMode&&settlement&&roofsEnabled?roofData.transport.totalDetailTriangles:0)+(smokeActive?smokePass.triangleCount:0)} triangles · Seed ${seed}`;
 if(skyFailure)line+=` · ${skyFailure}`;
 if(smokeFailure)line+=` · ${smokeFailure}`;
+if(castShadowFailure)line+=` · ${castShadowFailure}`;
 setStatus(line);
 }else setStatus('WebGL did not complete the frame.');
 }
@@ -3242,6 +3297,7 @@ syncContactShade();
 if(groundMode)renderer?.setGroundMaterial?.(groundEnabled);
 if(facadeMode)syncFacades();
 if(showcaseMode)renderer?.setOceanHorizon?.(true);
+if(castShadowsMode){castShadowFailure=null;syncCastShadows();}
 if(!mesh)mesh=createTerrainMesh(seed,Number(quality.value));
 renderer.setMesh(mesh);
 syncInstances();
@@ -3250,7 +3306,7 @@ coastalProfiler?.syncEligibility();
 request();
 }catch(e){setStatus(e instanceof Error?e.message:String(e));}
 }
-canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;coastalProfiler?.cancel('context-lost');coastalProfiler?.syncEligibility();skyPass?.dispose();skyPass=undefined;skyFailure=null;smokePass?.dispose();smokePass=undefined;smokeFailure=null;if(instances||vegetation||waterMode||roofMode||trailMode)renderer?.dispose();renderer=undefined;cancelAnimationFrame(frame);frame=0;if(motionMode)refreshWind();setStatus('Graphics paused. Waiting for recovery…');});
+canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;coastalProfiler?.cancel('context-lost');coastalProfiler?.syncEligibility();skyPass?.dispose();skyPass=undefined;skyFailure=null;smokePass?.dispose();smokePass=undefined;smokeFailure=null;castShadowFailure=null;if(instances||vegetation||waterMode||roofMode||trailMode)renderer?.dispose();renderer=undefined;cancelAnimationFrame(frame);frame=0;if(motionMode)refreshWind();setStatus('Graphics paused. Waiting for recovery…');});
 canvas.addEventListener('webglcontextrestored',()=>{lost=false;setup();});
 quality.addEventListener('change',()=>{
 coastalProfiler?.cancel('quality-changed');
@@ -3261,6 +3317,7 @@ renderer?.updateGround(vegetationPacket);
 }
 mesh=selectionMesh();
 if(shadowMode)renderer?.setProfile(shadowProfile());
+if(castShadowsMode)syncCastShadows();
 renderer?.setMesh(mesh);
 request();
 });
@@ -3290,6 +3347,7 @@ if(roofMode)renderer?.setDetails(settlement&&roofsEnabled);
 if(smokeMode)refreshWind();
 if(contactMode)syncContactShade();
 if(facadeMode)syncFacades();
+if(castShadowsMode)syncCastShadows();
 settlementButton.setAttribute('aria-pressed',String(settlement));
 request();
 });
@@ -3517,6 +3575,20 @@ request();
 document.querySelector('nav').append(facadeButton);
 }
 }
+if(castShadowsMode){
+settlementButton.setAttribute('aria-pressed','true');
+castShadowButton=document.createElement('button');
+castShadowButton.type='button';
+castShadowButton.textContent='Cast shadows';
+castShadowButton.setAttribute('aria-pressed','true');
+castShadowButton.addEventListener('click',()=>{
+coastalProfiler?.cancel('config-changed');
+castShadowsEnabled=!castShadowsEnabled;
+syncCastShadows();
+request();
+});
+document.querySelector('nav').append(castShadowButton);
+}
 if(inspectorModule){
 terrainInspector=inspectorModule.attachTerrainInspector({canvas,nav:document.querySelector('nav'),
 readTerrain:()=>vegetationTerrain,readEye:cameraEye,isLost:()=>lost});
@@ -3545,7 +3617,7 @@ setup();
 return {};
 };
 m[8]=()=>{
-const {heightAt, terrainY}=load(41);
+const {heightAt, terrainY}=load(42);
 
 function createTerrainMesh(seed, cells) {
 if (!Number.isInteger(cells) || cells < 2 || cells > 128) throw new RangeError('cells must be 2–128');
@@ -3824,7 +3896,7 @@ height:height+inset, rotationY:t.rotationY, palette:t.palette,
 return {roofDetails};
 };
 m[13]=()=>{
-const {heightAt, terrainY}=load(41);
+const {heightAt, terrainY}=load(42);
 
 const SETTLEMENT_GENERATOR_VERSION = 'coastal-settlement-v1';
 const PROP_LIMIT = 249;
@@ -4369,6 +4441,321 @@ return {ATMOSPHERE_MODEL,CONTROL_CLEAR_COLOR,ATMOSPHERE_PRESETS,ATMOSPHERE_PRESE
 };
 m[17]=()=>{
 
+const {buildLightMatrix, SHADOW_PROFILES}=load(2);
+
+const COASTAL_CAST_SHADOW_MODEL = Object.freeze({
+kind: 'single-target-directional-cast-shadow-map',
+primaryReference: 'Williams (1978) shadow mapping & Khronos WebGL 2.0 DEPTH_COMPONENT24/16 depth-only FBO + 3x3 PCF (principle only; no copied code)',
+cascades: 1,
+profileSizes: Object.freeze({
+efficient: SHADOW_PROFILES.efficient.shadowMapSize,
+detailed: SHADOW_PROFILES.detailed.shadowMapSize,
+}),
+casters: 'opaque settlement geometry (v.w > 1.5) from shared mesh VAO',
+receivers: 'opaque land terrain (elevation <= 1.5, land mask; water/ocean/river excluded)',
+refreshPolicy: 'cached on mesh/LOD/seed/settlement, directional light preset, or profile size change only (0 rebuilds on camera motion)',
+extraIdleLoop: false,
+});
+
+const CAST_SHADOW_UNIFORM_NAMES = Object.freeze([
+'uCastShadowMatrix',
+'uCastShadowMap',
+'uCastShadowTexelSize',
+'uCastShadowBias',
+'uCastShadowSlopeBias',
+]);
+
+const depthVertexSource = `#version 300 es
+layout(location=0) in vec4 v;
+uniform mat4 uCastShadowMatrix;
+void main() {
+  if (v.w <= 1.5) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  gl_Position = uCastShadowMatrix * vec4(v.xyz, 1.0);
+}`;
+
+const depthFragmentSource = `#version 300 es
+precision highp float;
+void main() {}`;
+
+const CAST_SHADOW_VERT_DECL = `uniform mat4 uCastShadowMatrix;
+out vec3 vCastLightCoord;`;
+
+const CAST_SHADOW_VERT_ASSIGN = `vec4 castLc = uCastShadowMatrix * vec4(v.xyz, 1.0);
+  vCastLightCoord = (castLc.xyz / castLc.w) * 0.5 + 0.5;`;
+
+const CAST_SHADOW_FRAG_GLSL = `
+in vec3 vCastLightCoord;
+uniform sampler2D uCastShadowMap;
+uniform float uCastShadowTexelSize;
+uniform float uCastShadowBias;
+uniform float uCastShadowSlopeBias;
+
+float sampleCoastalCastShadow(vec3 coord, float ndotl) {
+  if (coord.x <= 0.0 || coord.x >= 1.0 || coord.y <= 0.0 || coord.y >= 1.0 || coord.z <= 0.0 || coord.z >= 1.0) {
+    return 1.0;
+  }
+  float bias = max(uCastShadowSlopeBias * (1.0 - max(0.0, ndotl)), uCastShadowBias);
+  float refDepth = coord.z - bias;
+  float lit = 0.0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      vec2 uv = coord.xy + vec2(float(dx), float(dy)) * uCastShadowTexelSize;
+      float mapDepth = texture(uCastShadowMap, uv).r;
+      lit += (refDepth <= mapDepth) ? 1.0 : 0.0;
+    }
+  }
+  return lit / 9.0;
+}
+`;
+
+function getCastShadowProfile(profile = 'efficient') {
+const key = profile === 'detailed' || profile === '96' || profile === 96 ? 'detailed' : 'efficient';
+const base = SHADOW_PROFILES[key];
+return Object.freeze({
+name: key,
+shadowMapSize: base.shadowMapSize,
+bias: key === 'detailed' ? 0.0007 : 0.0010,
+slopeBias: key === 'detailed' ? 0.0016 : 0.0022,
+estimatedBytes: base.shadowMapSize * base.shadowMapSize * 4,
+});
+}
+
+function injectCastShadowShaders(vertSource, fragSource) {
+const vertAnchor = 'out vec3 point; out float elevation; out float depth;';
+const vertBodyAnchor = 'point=v.xyz; elevation=v.w;';
+if (!vertSource.includes(vertAnchor) || !vertSource.includes(vertBodyAnchor)) {
+throw new Error('Cast shadow vertex shader anchor missing.');
+}
+const vert = vertSource
+.replace(vertAnchor, `${vertAnchor}\n${CAST_SHADOW_VERT_DECL}`)
+.replace(vertBodyAnchor, `${vertBodyAnchor}\n  ${CAST_SHADOW_VERT_ASSIGN}`);
+
+const mainAnchor = 'void main(){';
+const landAnchor = 'land=uDaylightActive?(landBase*(uDaylightAmbient+uDaylightSunColor*(max(0.,dot(n,uDaylightSunDir))*.78))):(landBase*light);';
+if (!fragSource.includes(mainAnchor) || !fragSource.includes(landAnchor)) {
+throw new Error('Cast shadow fragment shader anchor missing.');
+}
+
+let frag = fragSource
+.replace(mainAnchor, `${CAST_SHADOW_FRAG_GLSL}\n${mainAnchor}`)
+.replace(
+landAnchor,
+`float castNdotL=uDaylightActive?max(0.,dot(n,uDaylightSunDir)):max(0.,dot(n,normalize(vec3(-.55,1.,.35))));
+  float castVis=elevation<=1.5?sampleCoastalCastShadow(vCastLightCoord,castNdotL):1.0;
+  float dayLit=.57+.43*castNdotL*mix(.24,1.,castVis);
+  land=uDaylightActive?(landBase*(uDaylightAmbient+uDaylightSunColor*(castNdotL*.78*mix(.18,1.,castVis)))):(landBase*dayLit);`,
+);
+
+const bankAnchor = 'vec3 bankCol=uDaylightActive?(bankAlbedo*(uDaylightAmbient+uDaylightSunColor*(max(0.,dot(n,uDaylightSunDir))*.78))):(bankAlbedo*light);';
+if (frag.includes(bankAnchor)) {
+frag = frag.replace(
+bankAnchor,
+'vec3 bankCol=uDaylightActive?(bankAlbedo*(uDaylightAmbient+uDaylightSunColor*(castNdotL*.78*mix(.18,1.,castVis)))):(bankAlbedo*dayLit);',
+);
+}
+
+return { vert, frag };
+}
+
+function linkDepthProgram(gl) {
+const program = gl.createProgram();
+if (!program) throw new Error('WebGL could not allocate the cast-shadow depth program.');
+try {
+for (const [type, source] of [
+[gl.VERTEX_SHADER, depthVertexSource],
+[gl.FRAGMENT_SHADER, depthFragmentSource],
+]) {
+const shader = gl.createShader(type);
+if (!shader) throw new Error('WebGL could not allocate a cast-shadow depth shader.');
+try {
+gl.shaderSource(shader, source);
+gl.compileShader(shader);
+if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+throw new Error(gl.getShaderInfoLog(shader) || 'Cast-shadow depth shader compilation failed.');
+}
+gl.attachShader(program, shader);
+} finally {
+gl.deleteShader(shader);
+}
+}
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+throw new Error(gl.getProgramInfoLog(program) || 'Cast-shadow depth program link failed.');
+}
+return program;
+} catch (error) {
+gl.deleteProgram(program);
+throw error;
+}
+}
+
+function allocateDepthTarget(gl, size) {
+const attempts = [
+{ name: 'DEPTH_COMPONENT24', internal: gl.DEPTH_COMPONENT24, type: gl.UNSIGNED_INT },
+{ name: 'DEPTH_COMPONENT16', internal: gl.DEPTH_COMPONENT16, type: gl.UNSIGNED_SHORT },
+];
+let lastError = 'Unsupported depth framebuffer target.';
+for (const fmt of attempts) {
+const tex = gl.createTexture();
+const fbo = gl.createFramebuffer();
+if (!tex || !fbo) {
+if (tex) gl.deleteTexture(tex);
+if (fbo) gl.deleteFramebuffer(fbo);
+throw new Error('WebGL could not allocate cast-shadow depth target.');
+}
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D, 0, fmt.internal, size, size, 0, gl.DEPTH_COMPONENT, fmt.type, null);
+
+gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+gl.drawBuffers?.([gl.NONE]);
+gl.readBuffer?.(gl.NONE);
+
+const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+const err = gl.getError();
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+gl.bindTexture(gl.TEXTURE_2D, null);
+
+if (status === gl.FRAMEBUFFER_COMPLETE && err === gl.NO_ERROR) {
+return { tex, fbo, size, format: fmt.name };
+}
+gl.deleteFramebuffer(fbo);
+gl.deleteTexture(tex);
+lastError = `Depth target ${fmt.name} incomplete (status=0x${status.toString(16)}, err=0x${err.toString(16)})`;
+}
+throw new Error(lastError);
+}
+
+function createCoastalCastShadowPass(gl, initialProfile = 'efficient') {
+if (!gl) throw new Error('WebGL 2 context required for cast shadow pass.');
+let profile = getCastShadowProfile(initialProfile);
+let program = null;
+let target = null;
+let disposed = false;
+let cachedKey = null;
+let lightMatrix = buildLightMatrix();
+let refreshCount = 0;
+let lastFrameShadowDraws = 0;
+
+function disposeTarget() {
+if (!target || gl.isContextLost()) {
+target = null;
+return;
+}
+gl.deleteFramebuffer(target.fbo);
+gl.deleteTexture(target.tex);
+target = null;
+}
+
+try {
+program = linkDepthProgram(gl);
+target = allocateDepthTarget(gl, profile.shadowMapSize);
+} catch (error) {
+disposeTarget();
+if (program && !gl.isContextLost()) gl.deleteProgram(program);
+program = null;
+throw error;
+}
+
+const matrixLoc = gl.getUniformLocation(program, 'uCastShadowMatrix');
+
+return {
+setProfile(nextProfile) {
+if (disposed || gl.isContextLost()) return profile;
+const next = getCastShadowProfile(nextProfile);
+if (next.shadowMapSize === profile.shadowMapSize) {
+profile = next;
+return profile;
+}
+const nextTarget = allocateDepthTarget(gl, next.shadowMapSize);
+disposeTarget();
+target = nextTarget;
+profile = next;
+cachedKey = null;
+return profile;
+},
+invalidate() {
+cachedKey = null;
+},
+ensureUpdated({ vao, indexCount, sunDirection, cacheKey, restoreViewport }) {
+lastFrameShadowDraws = 0;
+if (disposed || gl.isContextLost() || !target || !program) return false;
+const fullKey = `${cacheKey}|${profile.shadowMapSize}|${sunDirection.join(',')}`;
+if (cachedKey === fullKey) return true;
+
+lightMatrix = buildLightMatrix(sunDirection);
+gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+gl.viewport(0, 0, target.size, target.size);
+gl.enable(gl.DEPTH_TEST);
+gl.depthMask(true);
+gl.clear(gl.DEPTH_BUFFER_BIT);
+if (indexCount > 0) {
+gl.useProgram(program);
+gl.bindVertexArray(vao);
+gl.uniformMatrix4fv(matrixLoc, false, lightMatrix);
+gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0);
+lastFrameShadowDraws = 1;
+}
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+if (restoreViewport) {
+gl.viewport(0, 0, restoreViewport[0], restoreViewport[1]);
+}
+if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) {
+cachedKey = null;
+return false;
+}
+cachedKey = fullKey;
+refreshCount += 1;
+return true;
+},
+bindReceiverUniforms(uniforms, textureUnit = 1) {
+if (!target || disposed || gl.isContextLost()) return;
+gl.activeTexture(gl.TEXTURE0 + textureUnit);
+gl.bindTexture(gl.TEXTURE_2D, target.tex);
+gl.uniform1i(uniforms.uCastShadowMap, textureUnit);
+gl.uniformMatrix4fv(uniforms.uCastShadowMatrix, false, lightMatrix);
+gl.uniform1f(uniforms.uCastShadowTexelSize, 1 / target.size);
+gl.uniform1f(uniforms.uCastShadowBias, profile.bias);
+gl.uniform1f(uniforms.uCastShadowSlopeBias, profile.slopeBias);
+},
+unbindReceiver(textureUnit = 1) {
+if (disposed || gl.isContextLost()) return;
+gl.activeTexture(gl.TEXTURE0 + textureUnit);
+gl.bindTexture(gl.TEXTURE_2D, null);
+gl.activeTexture(gl.TEXTURE0);
+},
+getStats() {
+return {
+shadowMapSize: target?.size ?? 0,
+depthFormat: target?.format ?? null,
+shadowMapBytes: target ? target.size * target.size * 4 : 0,
+profile: profile.name,
+refreshCount,
+lastFrameShadowDraws,
+cachedKey,
+};
+},
+dispose() {
+if (disposed) return;
+disposed = true;
+disposeTarget();
+if (program && !gl.isContextLost()) gl.deleteProgram(program);
+program = null;
+cachedKey = null;
+},
+};
+}
+return {COASTAL_CAST_SHADOW_MODEL,CAST_SHADOW_UNIFORM_NAMES,getCastShadowProfile,injectCastShadowShaders,createCoastalCastShadowPass};
+};
+m[18]=()=>{
+
 const PROFILER_WARMUP_FRAMES = 8;
 const PROFILER_SAMPLE_FRAMES = 48;
 const PROFILER_MAX_INFLIGHT_GPU_QUERIES = 4;
@@ -4838,9 +5225,9 @@ controller.dispose();
 }
 return {PROFILER_WARMUP_FRAMES,PROFILER_SAMPLE_FRAMES,PROFILER_MAX_INFLIGHT_GPU_QUERIES,PROFILER_ORBIT_ARC_RAD,GPU_TIMER_BASE_SPEC_URL,GPU_TIMER_SPEC_URL,CPU_SUBMIT_METRIC_NOTE,COASTAL_PROFILER_MODEL,summarizeSamples,createGpuTimerPool,createCoastalProfilerController,attachCoastalProfiler};
 };
-m[18]=()=>{
+m[19]=()=>{
 
-const {heightAt}=load(41);
+const {heightAt}=load(42);
 
 const CONTACT_MASK_SIZE = 256;
 const CONTACT_SOFT_EDGE = 0.016;
@@ -4970,7 +5357,7 @@ return tex;
 }
 return {CONTACT_MASK_SIZE,CONTACT_SOFT_EDGE,CONTACT_STRENGTH,CONTACT_MIN_LAND_ELEVATION,CONTACT_SHADE_MODEL,CONTACT_UNIFORM_NAMES,CONTACT_GLSL,createContactShadeMask,uploadContactShadeTexture};
 };
-m[19]=()=>{
+m[20]=()=>{
 
 function unit3(x, y, z) {
 const len = Math.hypot(x, y, z);
@@ -5058,7 +5445,7 @@ gl.uniform3fv(uniforms.uDaylightFogColor, p.fogColor);
 }
 return {DAYLIGHT_MODEL,DAYLIGHT_PRESETS,getDaylightPreset,DAYLIGHT_UNIFORM_NAMES,applyDaylightUniforms};
 };
-m[20]=()=>{
+m[21]=()=>{
 
 const {roofDetails}=load(12);
 
@@ -5092,6 +5479,22 @@ primaryReference: 'Latta (2004) stateless GPU particle lifecycle & Real-Time Ren
 });
 
 const UINT32_MAX = 0xffffffff;
+function validateParticleRecords(records, count) {
+if (!(records instanceof Float32Array) || records.length !== count * PARTICLE_STRIDE) {
+throw new RangeError('Invalid Float32 particle packet length.');
+}
+for (let i = 0; i < records.length; i += PARTICLE_STRIDE) {
+for (let j = 0; j < PARTICLE_STRIDE; j++) {
+if (!Number.isFinite(records[i + j])) throw new RangeError('Non-finite Float32 particle record.');
+}
+if (records[i+3] < 0 || records[i+3] > 1 || records[i+5] <= 0 ||
+records[i+7] < 0 || records[i+8] <= 0 || records[i+9] <= 0 ||
+records[i+10] <= 0 || records[i+10] > 1 || records[i+11] < 0 || records[i+11] > 1) {
+throw new RangeError('Out-of-range Float32 particle record.');
+}
+}
+}
+
 
 function hashUnit(seed, a, b) {
 let n = (seed ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 1, 0x85ebca6b)) >>> 0;
@@ -5205,6 +5608,7 @@ cursor += 1;
 }
 }
 
+validateParticleRecords(records, requestedTotal);
 const quad = createBillboardQuadGeometry();
 const staticUploadBytes = quad.vertices.byteLength + quad.indices.byteLength + records.byteLength;
 
@@ -5398,10 +5802,11 @@ throw error;
 
 function createGpuParticlePass(gl, packet) {
 if (!gl) throw new Error('A WebGL 2 context is required for the particle pass.');
-if (!packet || !(packet.records instanceof Float32Array) || !Number.isInteger(packet.particleCount) ||
+if (!packet || !Number.isInteger(packet.particleCount) ||
 packet.particleCount < 0 || packet.particleCount > MAX_GPU_PARTICLES) {
 throw new RangeError('Invalid GPU particle packet.');
 }
+validateParticleRecords(packet.records, packet.particleCount);
 
 const quad = createBillboardQuadGeometry();
 let program = null;
@@ -5462,8 +5867,8 @@ const aspectLoc = gl.getUniformLocation(program, 'uAspect');
 const phaseLoc = gl.getUniformLocation(program, 'uPhase');
 const intensityLoc = gl.getUniformLocation(program, 'uIntensity');
 const particleCount = packet.particleCount;
-const triangleCount = packet.triangleCount;
-const staticUploadBytes = packet.staticUploadBytes;
+const triangleCount = particleCount * 2;
+const staticUploadBytes = quad.vertices.byteLength + quad.indices.byteLength + packet.records.byteLength;
 
 return {
 get particleCount() { return particleCount; },
@@ -5480,6 +5885,7 @@ throw new RangeError('Particle pass intensity must be in [0, 1].');
 const wrappedPhase = normalizeParticlePhase(phase);
 if (particleCount === 0 || intensity <= 0) return true;
 
+try {
 gl.useProgram(program);
 gl.bindVertexArray(vao);
 gl.uniform3fv(eyeLoc, eye);
@@ -5493,10 +5899,11 @@ gl.enable(gl.BLEND);
 gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
 gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, particleCount);
-
+} finally {
 gl.disable(gl.BLEND);
 gl.depthMask(true);
 gl.bindVertexArray(null);
+}
 return !gl.isContextLost() && gl.getError() === gl.NO_ERROR;
 },
 dispose() {
@@ -5508,7 +5915,7 @@ disposeResources();
 }
 return {MAX_GPU_PARTICLES,PARTICLE_STRIDE,PARTICLE_BYTES_PER_INSTANCE,GPU_PARTICLE_EMITTER_MODEL,normalizeParticlePhase,createBillboardQuadGeometry,createParticleEmitterPacket,createChimneySmokePacket,particleVertexShader,particleFragmentShader,createGpuParticlePass};
 };
-m[21]=()=>{
+m[22]=()=>{
 
 const GROUND_MATERIAL_SPEC_URL =
 'https://developer.nvidia.com/gpugems/gpugems/part-iv-image-processing/chapter-25-fast-filter-width-estimates-texture-maps';
@@ -5744,11 +6151,11 @@ masks: { landWeight, sandMask, grassMask, rockMask },
 }
 return {GROUND_MATERIAL_SPEC_URL,GROUND_MATERIAL_MODEL,GROUND_MATERIAL_GLSL,injectGroundMaterialShader,evaluateGroundMaterialSample};
 };
-m[22]=()=>{
+m[23]=()=>{
 const {createRenderer}=load(15);
 const {TEMPLATES}=load(14);
-const {createInstanceLayout}=load(23);
-const {createInstanceSubmission}=load(23);
+const {createInstanceLayout}=load(24);
+const {createInstanceSubmission}=load(24);
 
 const vertex = `#version 300 es
 layout(location=0) in vec3 position;
@@ -5889,7 +6296,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {createInstanceLayout,createInstanceDemoRenderer};
 };
-m[23]=()=>{
+m[24]=()=>{
 const {buildTemplateBatches, RECORD_STRIDE}=load(10);
 const {TEMPLATE_NAMES, TEMPLATES}=load(14);
 
@@ -6002,7 +6409,7 @@ throw error;
 }
 return {createInstanceLayout,templateVertexSlots,createInstanceSubmission};
 };
-m[24]=()=>{
+m[25]=()=>{
 function createMotionPlayback({
 schedule, cancel, paint, now, periodMs = 8000,
 }) {
@@ -6065,7 +6472,7 @@ reconcile(prev,now());
 }
 return {createMotionPlayback};
 };
-m[25]=()=>{
+m[26]=()=>{
 
 const OCEAN_HORIZON_UNIFORM_NAMES = Object.freeze([
 'uOceanHorizonColor',
@@ -6138,10 +6545,10 @@ anchor,
 }
 return {OCEAN_HORIZON_UNIFORM_NAMES,SHARED_OCEAN_HORIZON_GLSL,injectOceanPerimeterBlend};
 };
-m[26]=()=>{
+m[27]=()=>{
 
-const {heightAt}=load(41);
-const {createVegetationGroundSampler}=load(33);
+const {heightAt}=load(42);
+const {createVegetationGroundSampler}=load(34);
 
 const MAX_RIVER_SEGMENTS = 32;
 const RIVER_GRID_CELLS = 96;
@@ -6600,7 +7007,7 @@ endsAtCoast: mouthY <= 0.008,
 }
 return {MAX_RIVER_SEGMENTS,RIVER_GRID_CELLS,RIVER_MIN_LENGTH,RIVER_MIN_STEPS,RIVER_MIN_HEAD_ELEVATION,RIVER_HEAD_HALF_WIDTH,RIVER_MOUTH_HALF_WIDTH,RIVER_BANK_FACTOR,RIVER_CLEARANCE,RIVER_MODEL,RIVER_UNIFORM_NAMES,RIVER_GLSL,applyRiverUniforms,createTerrainRiver,evaluateRiverTriangleGrounding};
 };
-m[27]=()=>{
+m[28]=()=>{
 const DEFAULT_SCENE_SEED = 2026;
 function parseSceneSeed(value) {
 if (typeof value !== 'string' || !/^[0-9]{1,10}$/.test(value)) return null;
@@ -6675,9 +7082,9 @@ return dest;
 }
 return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,readScenePreset,sceneViewerUrl};
 };
-m[28]=()=>{
+m[29]=()=>{
 
-const {terrainY}=load(41);
+const {terrainY}=load(42);
 
 const FACADE_ATTR_SCALE = 8192;
 
@@ -7043,8 +7450,8 @@ throw new Error('Facade fragment injection could not locate building shading anc
 }
 return {FACADE_ATTR_SCALE,FACADE_MATERIAL_MODEL,computeLegacyDuskOccupancyMask,addSettlementControlWithFacades,FACADE_MATERIAL_GLSL,injectFacadeMaterialShaders};
 };
-m[29]=()=>{
-const {coastalViewRay,createTerrainPicker}=load(30);
+m[30]=()=>{
+const {coastalViewRay,createTerrainPicker}=load(31);
 
 function makeTerrainTapTracker(slop=7){
 const active=new Map();
@@ -7121,7 +7528,7 @@ return { reset(){lastTerrain=undefined;pick=undefined;taps.reset();if(armed)labe
 }
 return {makeTerrainTapTracker,attachTerrainInspector};
 };
-m[30]=()=>{
+m[31]=()=>{
 const eps=1e-10;
 const finite3=v=>v?.length===3&&Number.isFinite(v[0])&&Number.isFinite(v[1])&&Number.isFinite(v[2]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -7186,10 +7593,13 @@ return hit;
 }
 return {coastalViewRay,createTerrainPicker};
 };
-m[31]=()=>{
-function createTerrainResidency({ createTile, retireTile }) {
+m[32]=()=>{
+function createTerrainResidency({ createTile, retireTile, selectVariant = null }) {
 if (typeof createTile !== 'function' || typeof retireTile !== 'function')
 throw new TypeError('Tile lifecycle callbacks are required');
+if (selectVariant !== null && typeof selectVariant !== 'function')
+throw new TypeError('Tile variant selector must be a function');
+let desiredPlan = null;
 let active = [];
 let desired = [];
 let closed = false;
@@ -7205,17 +7615,27 @@ retireTile(value);
 }
 }
 
-function request(x, z) {
+function request(x, z, plan = null) {
 if (closed) throw new Error('Terrain residency is closed');
 if (![x, z].every(v => Number.isSafeInteger(v) && Math.abs(v) < 0x40000000))
 throw new RangeError('Expected bounded integer tile coordinates');
-if (desired[0]?.x === x && desired[0]?.z === z) return false;
+if (desired[0]?.x === x && desired[0]?.z === z && desiredPlan === plan) return false;
 const window = [];
 for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-window.push(Object.freeze({ x: x + dx, z: z + dz, key: `${x + dx},${z + dz}`, distance: dx*dx+dz*dz }));
+const tx = x + dx, tz = z + dz, coord = `${tx},${tz}`;
+const tile = { x: tx, z: tz, key: coord, distance: dx*dx+dz*dz };
+if (selectVariant) {
+const variant = selectVariant(tx, tz, plan);
+if (typeof variant !== 'string' || !variant || variant.includes(':'))
+throw new TypeError('Expected a nonempty tile variant without separators');
+tile.variant = variant;
+tile.key = `${coord}:${variant}`;
+}
+window.push(Object.freeze(tile));
 }
 window.sort((a,b) => a.distance-b.distance || a.z-b.z || a.x-b.x);
 desired = window;
+desiredPlan = plan;
 sweep();
 return true;
 }
@@ -7258,7 +7678,7 @@ sweep();
 }
 return {createTerrainResidency};
 };
-m[32]=()=>{
+m[33]=()=>{
 
 const TERRAIN_STREAM_VIEW_MODEL = Object.freeze({
 kind: 'continuous-resident-window-terrain-view',
@@ -7433,11 +7853,33 @@ lastTimestamp = null;
 },
 };
 }
-return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView};
+
+function createTerrainLodFocus(initial = [0, 0]) {
+let focus = normalizeCenter(initial);
+function normalizeCenter(center) {
+if (!Array.isArray(center) || center.length !== 2 || !center.every(Number.isSafeInteger))
+throw new RangeError('Expected an integer tile center');
+return center.slice();
+}
+return {
+reset(center) { focus = normalizeCenter(center); },
+plan(center, view = null) {
+const [x, z] = normalizeCenter(center);
+if (view !== null) {
+if (!Array.isArray(view) || view.length !== 2 || !view.every(Number.isFinite))
+throw new RangeError('Expected a finite view position');
+focus = focus.map((axis, i) => view[i] >= axis + .625 ? Math.floor(view[i] + .375) :
+view[i] <= axis - .625 ? Math.ceil(view[i] - .375) : axis);
+}
+return `${clamp(focus[0], x - 1, x + 1)},${clamp(focus[1], z - 1, z + 1)}`;
+}
 };
-m[33]=()=>{
-const {VEGETATION_STRIDE}=load(34);
-const {VEGETATION_TEMPLATES}=load(36);
+}
+return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView,createTerrainLodFocus};
+};
+m[34]=()=>{
+const {VEGETATION_STRIDE}=load(35);
+const {VEGETATION_TEMPLATES}=load(37);
 
 const CLEARANCE = 1e-6; // Float32 transform/readback tolerance in scene units.
 const cross = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
@@ -7536,8 +7978,8 @@ return { records, groups: packet.groups };
 }
 return {createVegetationGroundSampler,groundVegetationPacket};
 };
-m[34]=()=>{
-const {heightAt, terrainY}=load(41);
+m[35]=()=>{
+const {heightAt, terrainY}=load(42);
 
 const VEGETATION_LIMIT = 256;
 const VEGETATION_STRIDE = 9;
@@ -7599,7 +8041,7 @@ return { records, groups: groups.filter(group => group.count > 0) };
 }
 return {VEGETATION_LIMIT,VEGETATION_STRIDE,createVegetationLayout,createVegetationPacket};
 };
-m[35]=()=>{
+m[36]=()=>{
 const {createRenderer}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -7607,11 +8049,11 @@ applyAtmosphereUniforms,
 getAtmospherePreset,}=load(16);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
-getDaylightPreset,}=load(19);
-const {VEGETATION_STRIDE}=load(34);
-const {VEGETATION_TEMPLATES}=load(36);
-const {groundVegetationPacket}=load(33);
-const {createVegetationPacket}=load(34);
+getDaylightPreset,}=load(20);
+const {VEGETATION_STRIDE}=load(35);
+const {VEGETATION_TEMPLATES}=load(37);
+const {groundVegetationPacket}=load(34);
+const {createVegetationPacket}=load(35);
 
 const VEGETATION_WIND_MODEL = Object.freeze({
 kind: 'height-weighted-vertex-sway',
@@ -7913,6 +8355,8 @@ setFacades: terrain.setFacades,
 getFacades: terrain.getFacades,
 setOceanHorizon: terrain.setOceanHorizon,
 getOceanHorizon: terrain.getOceanHorizon,
+setCastShadows: terrain.setCastShadows,
+getCastShadowStats: terrain.getCastShadowStats,
 setAtmosphere(next) {
 const preset = getAtmospherePreset(next);
 terrain.setAtmosphere?.(preset);
@@ -7942,7 +8386,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {groundVegetationPacket,createVegetationPacket,VEGETATION_WIND_MODEL,normalizeVegetationWind,createVegetationRenderer};
 };
-m[36]=()=>{
+m[37]=()=>{
 function radial(sides, rings, phase = 0) {
 const values = [], indices = [];
 const rows = rings.map(([y, radius], ring) => {
@@ -7973,7 +8417,7 @@ broadleaf: radial(8, [[0.26, 0], [0.50, 0.95], [0.72, 1], [0.92, 0.57], [1, 0]],
 });
 return {VEGETATION_TEMPLATES};
 };
-m[37]=()=>{
+m[38]=()=>{
 const {controlShaders}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -7982,18 +8426,21 @@ applyAtmosphereUniforms,
 getAtmospherePreset,}=load(16);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
-getDaylightPreset,}=load(19);
+getDaylightPreset,}=load(20);
 const {RIVER_BANK_FACTOR,
 RIVER_GLSL,
 RIVER_UNIFORM_NAMES,
-applyRiverUniforms,}=load(26);
+applyRiverUniforms,}=load(27);
 const {CONTACT_GLSL,
 CONTACT_STRENGTH,
 CONTACT_UNIFORM_NAMES,
-uploadContactShadeTexture,}=load(18);
-const {injectGroundMaterialShader}=load(21);
-const {injectFacadeMaterialShaders}=load(28);
-const {OCEAN_HORIZON_UNIFORM_NAMES, injectOceanPerimeterBlend}=load(25);
+uploadContactShadeTexture,}=load(19);
+const {injectGroundMaterialShader}=load(22);
+const {injectFacadeMaterialShaders}=load(29);
+const {OCEAN_HORIZON_UNIFORM_NAMES, injectOceanPerimeterBlend}=load(26);
+const {CAST_SHADOW_UNIFORM_NAMES,
+createCoastalCastShadowPass,
+injectCastShadowShaders,}=load(17);
 
 const WATER_WAVE_MODEL = Object.freeze({
 kind: 'sum-of-two-directional-periodic-ripples',
@@ -8218,6 +8665,11 @@ let activeContactStrength = 0;
 let activeGroundMaterial = false;
 let activeFacades = false;
 let activeOceanHorizon = false;
+let activeCastShadows = false;
+let activeCastShadowProfile = 'efficient';
+let castShadowPass = null;
+let castShadowFailure = null;
+let meshRevision = 0;
 let hasFacadeAttr = false;
 let uploadedContactMask = null;
 let contactTex = null;
@@ -8259,8 +8711,8 @@ atmoRiverProgram = link(gl, atmoRiverFragment);
 atmoRiverUniforms = Object.fromEntries(['eye', 'aspect', 'waterEnabled', 'waterWave', ...DAYLIGHT_UNIFORM_NAMES, ...ATMOSPHERE_UNIFORM_NAMES, ...RIVER_UNIFORM_NAMES]
 .map(name => [name, gl.getUniformLocation(atmoRiverProgram, name)]));
 }
-function ensureVariantProgram(useAtmo, useRiver, useContact, useGround, useFacades, useOcean) {
-const key = `${useAtmo ? 1 : 0}:${useRiver ? 1 : 0}:${useContact ? 1 : 0}:${useGround ? 1 : 0}:${useFacades ? 1 : 0}:${useOcean ? 1 : 0}`;
+function ensureVariantProgram(useAtmo, useRiver, useContact, useGround, useFacades, useOcean, useCastShadows) {
+const key = `${useAtmo ? 1 : 0}:${useRiver ? 1 : 0}:${useContact ? 1 : 0}:${useGround ? 1 : 0}:${useFacades ? 1 : 0}:${useOcean ? 1 : 0}:${useCastShadows ? 1 : 0}`;
 if (variantPrograms.has(key)) return variantPrograms.get(key);
 let vert = vertex;
 let frag = useAtmo
@@ -8268,6 +8720,11 @@ let frag = useAtmo
 : (useRiver ? controlRiverFragment : controlWaterFragment);
 if (useGround) frag = injectGroundMaterialShader(frag);
 if (useContact) frag = withContactShade(frag);
+if (useCastShadows && !useAtmo) {
+const injected = injectCastShadowShaders(vert, frag);
+vert = injected.vert;
+frag = injected.frag;
+}
 if (useFacades) {
 const injected = injectFacadeMaterialShaders(vert, frag);
 vert = injected.vert;
@@ -8282,6 +8739,7 @@ const names = [
 ...(useRiver ? RIVER_UNIFORM_NAMES : []),
 ...(useContact ? CONTACT_UNIFORM_NAMES : []),
 ...(useOcean && !useAtmo ? OCEAN_HORIZON_UNIFORM_NAMES : []),
+...(useCastShadows && !useAtmo ? CAST_SHADOW_UNIFORM_NAMES : []),
 ];
 const uniforms = Object.fromEntries(names.map(name => [name, gl.getUniformLocation(prog, name)]));
 const entry = { prog, uniforms };
@@ -8302,6 +8760,8 @@ function dispose() {
 if (disposed) return;
 disposed = true;
 if (gl.isContextLost()) return;
+castShadowPass?.dispose();
+castShadowPass = null;
 gl.deleteVertexArray(vao);
 gl.deleteBuffer(vertices);
 gl.deleteBuffer(indices);
@@ -8390,6 +8850,50 @@ return activeOceanHorizon;
 getOceanHorizon() {
 return activeOceanHorizon;
 },
+setCastShadows(next, profile = activeCastShadowProfile) {
+activeCastShadows = Boolean(next);
+activeCastShadowProfile = profile === 'detailed' || profile === '96' || profile === 96 ? 'detailed' : 'efficient';
+if (disposed || gl.isContextLost()) {
+return { active: false, failed: Boolean(castShadowFailure), failure: castShadowFailure };
+}
+if (!activeCastShadows) {
+return { active: false, failed: Boolean(castShadowFailure), failure: castShadowFailure };
+}
+if (castShadowFailure) {
+return { active: false, failed: true, failure: castShadowFailure };
+}
+try {
+if (!castShadowPass) {
+castShadowPass = createCoastalCastShadowPass(gl, activeCastShadowProfile);
+} else {
+castShadowPass.setProfile(activeCastShadowProfile);
+}
+return { active: true, failed: false, failure: null };
+} catch {
+castShadowPass?.dispose();
+castShadowPass = null;
+castShadowFailure = 'Cast shadows unavailable.';
+return { active: false, failed: true, failure: castShadowFailure };
+}
+},
+getCastShadowStats() {
+const base = castShadowPass?.getStats() ?? {
+shadowMapSize: 0,
+depthFormat: null,
+shadowMapBytes: 0,
+profile: activeCastShadowProfile,
+refreshCount: 0,
+lastFrameShadowDraws: 0,
+cachedKey: null,
+};
+return {
+enabled: activeCastShadows,
+active: Boolean(activeCastShadows && !activeAtmosphere && castShadowPass && !castShadowFailure),
+failed: Boolean(castShadowFailure),
+failure: castShadowFailure,
+...base,
+};
+},
 setDaylight(next) {
 activeDaylight = getDaylightPreset(next);
 syncClearColor();
@@ -8427,24 +8931,55 @@ facadeBuffer = null;
 hasFacadeAttr = false;
 }
 count = mesh.indices.length;
+meshRevision += 1;
+castShadowPass?.invalidate();
 },
 draw(eye) {
 if (disposed || gl.isContextLost()) return false;
-gl.viewport(0, 0, canvas.width, canvas.height);
-gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 const useAtmo = Boolean(activeAtmosphere);
 const useRiver = Boolean(activeRiver && activeRiver.hasChannel && activeRiver.segmentCount > 0);
 const useContact = Boolean(activeContactMask && activeContactStrength > 0);
 const useGround = Boolean(activeGroundMaterial);
 const useFacades = Boolean(activeFacades && hasFacadeAttr);
 const useOcean = Boolean(activeOceanHorizon && !useAtmo);
+let useCastShadows = Boolean(activeCastShadows && !useAtmo && castShadowPass && !castShadowFailure);
+if (useCastShadows) {
+const sunDir = activeDaylight.sunDirection;
+const updated = castShadowPass.ensureUpdated({
+vao,
+indexCount: count,
+sunDirection: sunDir,
+cacheKey: `${meshRevision}:${count}`,
+restoreViewport: [canvas.width, canvas.height],
+});
+if (!updated) {
+castShadowPass.dispose();
+castShadowPass = null;
+castShadowFailure = 'Cast shadows unavailable.';
+useCastShadows = false;
+}
+}
+gl.viewport(0, 0, canvas.width, canvas.height);
+gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 let activeProg, uniforms;
-if (useContact || useGround || useFacades || useOcean) {
-if (useContact) ensureContactTexture();
-const entry = ensureVariantProgram(useAtmo, useRiver, useContact, useGround, useFacades, useOcean);
+if (useCastShadows) {
+try {
+const entry = ensureVariantProgram(useAtmo, useRiver, useContact, useGround, useFacades, useOcean, true);
 activeProg = entry.prog;
 uniforms = entry.uniforms;
-} else if (useAtmo) {
+} catch {
+castShadowPass.dispose();
+castShadowPass = null;
+castShadowFailure = 'Cast shadows unavailable.';
+useCastShadows = false;
+}
+}
+if (useContact) ensureContactTexture();
+if (!useCastShadows && (useContact || useGround || useFacades || useOcean)) {
+const entry = ensureVariantProgram(useAtmo, useRiver, useContact, useGround, useFacades, useOcean, false);
+activeProg = entry.prog;
+uniforms = entry.uniforms;
+} else if (!useCastShadows && useAtmo) {
 if (useRiver) {
 ensureAtmoRiverProgram();
 activeProg = atmoRiverProgram;
@@ -8454,11 +8989,11 @@ ensureAtmoProgram();
 activeProg = atmoProgram;
 uniforms = atmoUniforms;
 }
-} else if (useRiver) {
+} else if (!useCastShadows && useRiver) {
 ensureControlRiverProgram();
 activeProg = controlRiverProgram;
 uniforms = controlRiverUniforms;
-} else {
+} else if (!useCastShadows) {
 activeProg = controlProgram;
 uniforms = controlUniforms;
 }
@@ -8477,6 +9012,9 @@ gl.bindTexture(gl.TEXTURE_2D, contactTex);
 gl.uniform1i(uniforms.uContactMask, 0);
 gl.uniform1f(uniforms.uContactStrength, activeContactStrength);
 }
+if (useCastShadows) {
+castShadowPass.bindReceiverUniforms(uniforms, 1);
+}
 if (useOcean) {
 const useDaylightSky = Boolean(activeDaylight.active && activeDaylight.sky);
 const hCol = useDaylightSky ? activeDaylight.sky.horizonColor : [0.62, 0.74, 0.80];
@@ -8487,7 +9025,11 @@ gl.uniform3fv(uniforms.uOceanGlowColor, gCol);
 gl.uniform1f(uniforms.uOceanSunGlow, gBoost);
 }
 gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
-if (useContact) gl.bindTexture(gl.TEXTURE_2D, null);
+if (useCastShadows) castShadowPass.unbindReceiver(1);
+if (useContact) {
+gl.activeTexture(gl.TEXTURE0);
+gl.bindTexture(gl.TEXTURE_2D, null);
+}
 return gl.getError() === gl.NO_ERROR;
 },
 dispose,
@@ -8495,8 +9037,8 @@ dispose,
 }
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
-m[38]=()=>{
-const {parseSceneSeed, readScenePreset, scenes, sceneViewerUrl}=load(27);
+m[39]=()=>{
+const {parseSceneSeed, readScenePreset, scenes, sceneViewerUrl}=load(28);
 
 const form = document.getElementById('preset');
 const scene = form.elements.namedItem('scene');
@@ -8570,8 +9112,8 @@ type: 'module', updateViaCache: 'none',
 }
 return {};
 };
-m[39]=()=>{
-const {terrainY}=load(41);
+m[40]=()=>{
+const {terrainY}=load(42);
 
 function addSettlementControl(terrain, props) {
 const vertices = [...terrain.vertices], indices = [...terrain.indices];
@@ -8616,10 +9158,10 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 }
 return {addSettlementControl};
 };
-m[40]=()=>{
+m[41]=()=>{
 const {createWorldTerrainTile}=load(1);
-const {createTerrainWindowRenderer}=load(6);
-const {createTerrainStreamView}=load(32);
+const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
+const {createTerrainStreamView, createTerrainLodFocus}=load(33);
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -8629,6 +9171,11 @@ const reducedQuery = typeof matchMedia === 'function'
 ? matchMedia('(prefers-reduced-motion: reduce)')
 : { matches: false, addEventListener() {} };
 const streamView = createTerrainStreamView({ limit: 64 });
+const adaptiveLod = location.hash === '#adaptive-lod' ? createTerrainLodFocus() : null;
+function requestTerrain(center, view = null) {
+return renderer.request(center[0], center[1], adaptiveLod?.plan(center, view));
+}
+const uploadRecovery = createTerrainUploadRecovery();
 
 let renderer, pending = 0, lost = false, frames = 0, maxResident = 0, maxFrameUploads = 0;
 
@@ -8637,7 +9184,7 @@ if (status.textContent !== text) status.textContent = text;
 }
 
 function requestFrame() {
-if (!pending && !lost && renderer && document.visibilityState === 'visible') {
+if (!pending && !lost && renderer && !uploadRecovery.stopped() && document.visibilityState === 'visible') {
 pending = requestAnimationFrame(frame);
 }
 }
@@ -8652,11 +9199,11 @@ return;
 const scale = Math.min(devicePixelRatio || 1, 1.35);
 const w = Math.max(1, Math.round(canvas.clientWidth * scale));
 const h = Math.max(1, Math.round(canvas.clientHeight * scale));
-if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 
 try {
 const work = renderer.step(2);
 if (!work) return;
+if (work.pending === 0) uploadRecovery.reset();
 if (work.built > maxFrameUploads) maxFrameUploads = work.built;
 
 const committed = renderer.activeCenter();
@@ -8668,11 +9215,10 @@ reducedMotion: Boolean(reducedQuery.matches),
 visible: document.visibilityState === 'visible',
 });
 
-if (state.requestCenter) {
-renderer.request(state.requestCenter[0], state.requestCenter[1]);
-}
+const requested = state.requestCenter ? requestTerrain(state.requestCenter, state.view) : false;
 
 if (state.ready && state.view) {
+if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 const [vx, vz] = state.view;
 const target = [vx + .5, .09, vz + .5];
 const eye = [target[0] + .61, 1.14, target[2] + .73];
@@ -8691,6 +9237,10 @@ canvas.dataset.maxResident = String(maxResident);
 canvas.dataset.maxFrameUploads = String(maxFrameUploads);
 canvas.dataset.bytes = String(stats.bytes);
 canvas.dataset.indexUploads = String(stats.indexUploads);
+if (adaptiveLod) {
+canvas.dataset.fineTiles = String(stats.fineTiles);
+canvas.dataset.drawnTriangles = String(stats.drawnTriangles);
+}
 
 if (!state.ready) {
 setStatus('Loading nearby terrain…');
@@ -8700,15 +9250,28 @@ setStatus(`Moving toward ${state.target.join(', ')} · Tile ${state.activeCenter
 setStatus(`Tile ${state.activeCenter.join(', ')} · ${stats.visibleTiles} visible tiles · Seed ${seed}`);
 }
 
-if (state.needsFrame) requestFrame();
-} catch (e) { setStatus(e instanceof Error ? e.message : String(e)); }
+if (state.needsFrame || (adaptiveLod && requested)) requestFrame();
+} catch (e) {
+if (!lost && document.visibilityState === 'visible' && uploadRecovery.canRetry(e)) {
+setStatus('Retrying terrain upload…');
+requestFrame();
+} else {
+setStatus(e instanceof Error ? e.message : String(e));
+}
+}
 }
 
 function start() {
 try {
-renderer = createTerrainWindowRenderer(canvas, { buildMesh: ({ x, z }) => createWorldTerrainTile(seed, x, z), shareIndices: true });
-const [tx, tz] = streamView.getTarget();
-renderer.request(tx, tz);
+renderer = createTerrainWindowRenderer(canvas, {
+buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, variant ? { lod: variant } : undefined),
+shareIndices: true,
+selectVariant: adaptiveLod ? (x, z, plan) => `${x},${z}` === plan ? 'fine' : 'coarse' : null,
+});
+const target = streamView.getTarget();
+adaptiveLod?.reset(target);
+requestTerrain(target);
+uploadRecovery.reset();
 requestFrame();
 } catch (e) { setStatus(e instanceof Error ? e.message : String(e)); }
 }
@@ -8717,7 +9280,7 @@ function move(name) {
 if (!renderer || lost) return;
 const [dx, dz] = directions[name];
 const { requestCenter } = streamView.move(dx, dz);
-renderer.request(requestCenter[0], requestCenter[1]);
+if (requestTerrain(requestCenter)) uploadRecovery.reset();
 requestFrame();
 }
 
@@ -8756,14 +9319,14 @@ canvas.addEventListener('webglcontextrestored', () => { lost = false; start(); }
 new ResizeObserver(requestFrame).observe(canvas);
 window.addEventListener('pagehide', e => { if (!e.persisted) { cancelAnimationFrame(pending); renderer?.dispose(); renderer = undefined; } });
 start();
-if ('serviceWorker' in navigator && !location.search) {
+if ('serviceWorker' in navigator && (!location.search || location.search === '?offline=1')) {
 navigator.serviceWorker.register(new URL('./prism-offline.mjs', import.meta.url), {
 type: 'module', updateViaCache: 'none'
 }).catch(error => console.warn('PRISM streaming offline registration failed', error));
 }
 return {};
 };
-m[41]=()=>{
+m[42]=()=>{
 function heightAt(seed, x, z) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
 throw new RangeError('seed must be an unsigned 32-bit integer');
@@ -8814,5 +9377,5 @@ return Math.max(0, elevation) * 0.62;
 }
 return {heightAt,terrainY};
 };
-const routes={"scene-lab.html":38,"terrain-stream.html":40};
+const routes={"scene-lab.html":39,"terrain-stream.html":41};
 await load(routes[new URL(location.href).pathname.split('/').pop()]??7);
