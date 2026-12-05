@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101a24">
+<title>PRISM · Scene Lab</title>
+<link rel="stylesheet" href="./scene-lab.css"></head>
+<body><main>
+<p class="eyebrow">PRISM / ENGINE TOOLS</p>
+<h1>Scene Lab</h1>
+<p>Configure a reproducible starting view, then open the full-screen renderer.</p>
+<form id="preset">
+<label for="scene">Reference scene</label><select id="scene" name="scene"></select>
+<p id="description"></p>
+<label for="seed">World seed</label><input id="seed" name="seed" value="2026" inputmode="numeric" maxlength="10" autocomplete="off" spellcheck="false" aria-describedby="seed-note seed-error">
+<p class="hint" id="seed-note">Use a number from 0 to 4294967295. Terrain streaming uses seed 2026.</p>
+<p class="hint" role="status" id="seed-error"></p>
+<label for="detail">Terrain detail</label><select id="detail" name="detail">
+<option value="detailed">Detailed</option><option value="efficient">Efficient</option></select>
+<label for="sky">Sky</label><select id="sky" name="sky">
+<option value="off">Off</option><option value="clouds">Clouds</option><option value="overcast">Overcast</option></select>
+<label for="light">Daylight</label><select id="light" name="light" aria-describedby="light-note">
+<option value="day">Day</option><option value="dusk">Dusk</option></select>
+<p class="hint" id="light-note">Dusk uses the same lighting for the sky and the landscape. Select Clouds or Overcast to enable it.</p>
+<label for="river">River</label><select id="river" name="river">
+<option value="off">Off</option><option value="1">On</option></select>
+<label for="inspect">Terrain inspector</label><select id="inspect" name="inspect">
+<option value="off">Off</option><option value="1">On</option></select>
+</form>
+<a id="open" href="./index.html?offline=1&amp;world=1">Open full-screen scene</a>
+<label class="link" for="scene-link">Shareable scene link</label><input id="scene-link" readonly spellcheck="false">
+<p class="hint">Links preserve the initial scene, world seed, terrain detail, sky, daylight, river and terrain inspector. Camera edits and motion toggles are not saved.</p>
+</main><script type="module" src="./app.mjs"></script></body></html>

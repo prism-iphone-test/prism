@@ -1,5 +1,5 @@
-const generation="ef35d1427c6afdfc29598f1b8eabf2f14ae3ec14ff7f9731145a056988ec4750";
-const assets=[["app.mjs","ac12921ac186bb7bed2a5fa3ff80619418c623e5b85dca028739e74e864ef16a"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","99e5bb4495f5165caf0b0149b9b47e2d852652d01cc83691720af04c1bf55aa9"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["style.css","0e79bf9c9f6f3ee19eea2859b0269857a58daf58f9f0d6f93ef133b55ae520ea"]];
+const generation="9a9779e43cbb553422c8900d2e81f16a417c1075bb34a0b7a9ea00db2e8880a1";
+const assets=[["app.mjs","f2010bd8022475a5d822e67dedb74a0591bc79c0fe2ae07604dfb96ed1c54fbd"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","99e5bb4495f5165caf0b0149b9b47e2d852652d01cc83691720af04c1bf55aa9"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","b8effeedfeed24b402de76193ec076d86fd192ec0a238d266c273856907c8e13"],["scene-lab.html","2cf796cd9c5877ae5f0fc162d847b9919017ed2a46cf8e42f5ca4b122b849394"],["style.css","b677cb77865731337ed28a48f9b394ee119d78f46175712a73612629cb88212a"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
 
 const scope = new URL(self.registration.scope);
 const cacheName = 'prism-offline:' + encodeURIComponent(scope.href) + ':' + generation;
@@ -117,6 +117,10 @@ self.addEventListener('fetch', event => {
   let key = url.href;
   if (request.mode === 'navigate' && (url.pathname === scope.pathname || url.pathname === new URL(entry).pathname)) {
     key = entry;
+  }
+  if (request.mode === 'navigate' && url.pathname.endsWith('.html')) {
+    const canonical = new URL(url.pathname, scope.origin).href;
+    if (manifest.has(canonical)) key = canonical;
   }
   if (!manifest.has(key)) return;
   event.respondWith(serve(key));
