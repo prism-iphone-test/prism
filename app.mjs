@@ -2845,7 +2845,7 @@ return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAI
 };
 m[6]=()=>{
 const {createTerrainResidency}=load(32);
-const {controlShaders}=load(15);
+const {terrainControlShaders}=load(15);
 
 class TerrainAllocationError extends Error {}
 
@@ -2863,19 +2863,29 @@ return true;
 };
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null }) {
+const hazeSurfaceOutput = `
+      float rayLength = max(length(point - eye) - .55, 0.);
+      float midpointHeight = max((eye.y + point.y) * .5, 0.);
+      float opticalDepth = rayLength * .65 * exp(-1.7 * midpointHeight);
+      float amount = min(.72, 1. - exp(-opticalDepth));
+      vec3 fog = vec3(.37,.54,.62);
+      color = vec4(mix(result, fog, amount), 1.);
+    `;
+
+function terrainWindowShaders(haze = false) {
+return terrainControlShaders(haze ? hazeSurfaceOutput : undefined);
+}
+
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false }) {
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = controlShaders();
+const [vertex, fragment] = terrainWindowShaders(haze);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
-const cameraLine = 'vec3 forward = normalize(vec3(0.,.12,0.)-eye);';
 try {
-if (!vertex.includes(cameraLine)) throw new Error('Control shader camera contract changed');
 for (const [kind,body] of [
-[gl.VERTEX_SHADER,vertex.replace('uniform vec3 eye;', 'uniform vec3 eye; uniform vec3 lookAt;')
-.replace(cameraLine, 'vec3 forward = normalize(lookAt-eye);')],
+[gl.VERTEX_SHADER,vertex],
 [gl.FRAGMENT_SHADER,fragment]
 ]) {
 const shader = gl.createShader(kind);
@@ -3015,7 +3025,7 @@ sharedIndexBytes=0;
 }
 };
 }
-return {createTerrainUploadRecovery,createTerrainWindowRenderer};
+return {createTerrainUploadRecovery,terrainWindowShaders,createTerrainWindowRenderer};
 };
 m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
@@ -4189,12 +4199,12 @@ const TEMPLATES = Object.freeze(Object.fromEntries([
 return {TEMPLATE_ORIGIN,TEMPLATE_EXTENT,WALL_SLOT,ROOF_SLOT,TEMPLATE_NAMES,ROOF_TEMPLATE,TEMPLATES};
 };
 m[15]=()=>{
-const vertex = `#version 300 es
+const vertexSource = (lookAt) => `#version 300 es
 layout(location=0) in vec4 v;
-uniform vec3 eye; uniform float aspect;
+uniform vec3 eye;${lookAt ? ' uniform vec3 lookAt;' : ''} uniform float aspect;
 out vec3 point; out float elevation; out float depth;
 void main(){
-  vec3 forward = normalize(vec3(0.,.12,0.)-eye);
+  vec3 forward = normalize(${lookAt ? 'lookAt' : 'vec3(0.,.12,0.)'}-eye);
   vec3 right = normalize(cross(forward,vec3(0.,1.,0.)));
   vec3 up = cross(right,forward);
   vec3 delta = v.xyz-eye;
@@ -4203,8 +4213,8 @@ void main(){
   float portraitFit=min(1.,aspect);
   gl_Position=vec4(dot(delta,right)*1.9*portraitFit/aspect,dot(delta,up)*1.9*portraitFit,1.02531646*depth-.20253165,depth);
 }`;
-const fragment = `#version 300 es
-precision highp float;
+const fragmentSource = (uniforms, surfaceOutput) => `#version 300 es
+precision highp float;${uniforms}
 in vec3 point; in float elevation; in float depth;
 out vec4 color;
 void main(){
@@ -4228,14 +4238,13 @@ void main(){
     float lambert=.63+.37*abs(dot(normal,normalize(vec3(-.55,1.,.35))));
     result=(roof?mix(vec3(.34,.13,.09),palette[index],.22):palette[index])*lambert;
   }
-  color=vec4(mix(result,vec3(.51,.64,.69),clamp((depth-1.2)*.12,0.,.42)),1.);
+  ${surfaceOutput}
 }`;
 
-function controlShaders(lighting = false) {
-if(!lighting)return [vertex,fragment];
-return [vertex,fragment
-.replace('precision highp float;', 'precision highp float;\nuniform vec3 eye;\nuniform vec3 sceneSun;')
-.replace('color=vec4(mix(result,vec3(.51,.64,.69),clamp((depth-1.2)*.12,0.,.42)),1.);', `
+const vertex = vertexSource(false);
+const fragment = fragmentSource('', 'color=vec4(mix(result,vec3(.51,.64,.69),clamp((depth-1.2)*.12,0.,.42)),1.);');
+
+const litSurfaceOutput = `
     vec3 sun = normalize(sceneSun);
     float warm = 1. - smoothstep(.12,.65,sun.y);
     vec3 direct = mix(vec3(1.,.96,.88),vec3(1.,.58,.30),warm);
@@ -4258,7 +4267,18 @@ return [vertex,fragment
     vec3 sky = mix(vec3(.51,.64,.69),vec3(.59,.39,.40),warm);
     vec3 lit = albedo*(hemi+diffuse*.76*direct)+direct*(highlight*spec*step(.0001,diffuse));
     color=vec4(mix(lit,sky,clamp((depth-1.2)*.14,0.,.48)),1.);
-`)];
+`;
+
+function controlShaders(lighting = false) {
+if (!lighting) return [vertex, fragment];
+return [vertex, fragmentSource('\nuniform vec3 eye;\nuniform vec3 sceneSun;', litSurfaceOutput)];
+}
+
+function terrainControlShaders(surfaceOutput) {
+return [
+vertexSource(true),
+surfaceOutput === undefined ? fragment : fragmentSource('\nuniform vec3 eye;', surfaceOutput),
+];
 }
 
 function shader(gl, type, source) {
@@ -4310,7 +4330,7 @@ return gl.getError()===gl.NO_ERROR;
 dispose(){if(disposed)return;disposed=true;gl.deleteBuffer(vb);gl.deleteBuffer(ib);gl.deleteVertexArray(array);gl.deleteProgram(p);}
 };
 }
-return {controlShaders,createRenderer};
+return {controlShaders,terrainControlShaders,createRenderer};
 };
 m[16]=()=>{
 
@@ -7025,7 +7045,10 @@ const scenes = Object.freeze([
 ['roofs', 'Settlement roofs', 'Instanced architectural variation over the coastal settlement.'],
 ['trail', 'Terrain trail', 'A grounded route through the coastal settlement.'],
 ['stream', 'Streaming terrain', 'Move between nine resident terrain tiles.'],
+['stream-haze', 'Hazy streaming terrain', 'Explore distance haze over terrain that adapts as you move.'],
 ].map(Object.freeze));
+
+const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze';
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7047,8 +7070,8 @@ inspect: 'off',
 const sky = scene === 'coast' ? only('sky', ['off', 'clouds', 'overcast'], 'off') : 'off';
 return {
 scene,
-seed: scene === 'stream' ? DEFAULT_SCENE_SEED : seedFromSearch(params),
-detail: scene === 'stream' ? 'detailed' : only('detail', ['efficient', 'detailed'], 'detailed'),
+seed: isStreamingScene(scene) ? DEFAULT_SCENE_SEED : seedFromSearch(params),
+detail: isStreamingScene(scene) ? 'detailed' : only('detail', ['efficient', 'detailed'], 'detailed'),
 sky,
 light: sky === 'off' ? 'day' : only('light', ['day', 'dusk'], 'day'),
 river: scene === 'coast' ? only('river', ['off', '1'], 'off') : 'off',
@@ -7056,10 +7079,32 @@ inspect: scene === 'coast' ? only('inspect', ['off', '1'], 'off') : 'off',
 };
 }
 
+const presetFields = ['scene', 'seed', 'detail', 'sky', 'light', 'river', 'inspect'];
+
+function readSavedScenePreset(saved) {
+if (!saved) return null;
+
+try {
+const record = JSON.parse(saved);
+if (!record || Object.keys(record).length !== presetFields.length ||
+!presetFields.every(field => typeof record[field] === (field === 'seed' ? 'number' : 'string'))) return null;
+const canonical = readScenePreset(new URLSearchParams(record));
+if (presetFields.every(field => Object.is(record[field], canonical[field]))) return canonical;
+} catch {
+}
+return null;
+}
+
+function readSceneLabPreset(params, savedPreset) {
+if (savedPreset && !presetFields.some(field => params.has(field))) return savedPreset;
+return readScenePreset(params);
+}
+
 function sceneViewerUrl(params, location) {
 const { scene, detail, sky, seed, light, river, inspect } = readScenePreset(params);
-const dest = new URL(scene === 'stream' ? './terrain-stream.html' : './index.html', location);
-if (scene !== 'stream') dest.searchParams.set('offline', '1');
+const dest = new URL(isStreamingScene(scene) ? './terrain-stream.html' : './index.html', location);
+if (!isStreamingScene(scene) || scene === 'stream-haze') dest.searchParams.set('offline', '1');
+if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
 if (scene === 'showcase') {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -7080,7 +7125,7 @@ if (detail === 'efficient') dest.searchParams.set('detail', detail);
 if (seed !== DEFAULT_SCENE_SEED) dest.searchParams.set('seed', String(seed));
 return dest;
 }
-return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,readScenePreset,sceneViewerUrl};
+return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isStreamingScene,readScenePreset,readSavedScenePreset,readSceneLabPreset,sceneViewerUrl};
 };
 m[29]=()=>{
 
@@ -9038,7 +9083,7 @@ dispose,
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
 m[39]=()=>{
-const {parseSceneSeed, readScenePreset, scenes, sceneViewerUrl}=load(28);
+const {isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneViewerUrl}=load(28);
 
 const form = document.getElementById('preset');
 const scene = form.elements.namedItem('scene');
@@ -9051,16 +9096,27 @@ const river = form.elements.namedItem('river');
 const inspect = form.elements.namedItem('inspect');
 const output = document.getElementById('scene-link');
 const open = document.getElementById('open');
-const initial = readScenePreset(new URL(location.href).searchParams);
+const resume = document.getElementById('resume-preset');
+const locationUrl = new URL(location.href);
+const resumeKey = 'prism:scene-lab:v1:' + locationUrl.pathname;
+let savedPreset = null;
+try {
+savedPreset = readSavedScenePreset(globalThis.localStorage.getItem(resumeKey));
+} catch {
+}
 for (const [id, name] of scenes) scene.add(new Option(name, id));
-scene.value = initial.scene;
-detail.value = initial.detail;
-seed.value = String(initial.seed);
-sky.value = initial.sky;
-light.value = initial.light;
-river.value = initial.river;
-inspect.value = initial.inspect;
-let lastScene = scene.value;
+let lastScene;
+function applyPreset(preset) {
+scene.value = lastScene = preset.scene;
+detail.value = preset.detail;
+seed.value = String(preset.seed);
+sky.value = preset.sky;
+light.value = preset.light;
+river.value = preset.river;
+inspect.value = preset.inspect;
+}
+applyPreset(readSceneLabPreset(locationUrl.searchParams, savedPreset));
+
 function update() {
 if (scene.value !== lastScene) {
 lastScene = scene.value;
@@ -9073,7 +9129,7 @@ inspect.value = 'off';
 }
 }
 const isShowcase = scene.value === 'showcase';
-detail.disabled = seed.disabled = scene.value === 'stream';
+detail.disabled = seed.disabled = isStreamingScene(scene.value);
 sky.disabled = river.disabled = inspect.disabled = scene.value !== 'coast';
 light.disabled = isShowcase ? false : (sky.disabled || sky.value === 'off');
 if (isShowcase) {
@@ -9093,14 +9149,44 @@ if (badSeed) {
 open.removeAttribute('href');
 open.setAttribute('aria-disabled', 'true');
 output.value = '';
+resume.hidden = !savedPreset;
 return;
 }
 open.removeAttribute('aria-disabled');
-const url = sceneViewerUrl(new URLSearchParams(new FormData(form)), location.href);
+const params = new URLSearchParams(new FormData(form));
+const url = sceneViewerUrl(params, location.href);
 open.href = url.href;
 output.value = url.href;
+const preset = readScenePreset(params);
+resume.hidden = !savedPreset || JSON.stringify(savedPreset) === JSON.stringify(preset);
+return preset;
 }
-form.addEventListener('change', update);
+
+form.addEventListener('change', () => {
+const preset = update();
+if (!preset) return;
+try {
+globalThis.localStorage.setItem(resumeKey, JSON.stringify(preset));
+savedPreset = preset;
+resume.hidden = true;
+} catch {
+}
+});
+resume.addEventListener('click', () => {
+if (!savedPreset || resume.hidden) return;
+applyPreset(savedPreset);
+update();
+scene.focus();
+});
+document.getElementById('reset-preset').addEventListener('click', () => {
+try {
+globalThis.localStorage.removeItem(resumeKey);
+} catch {
+}
+savedPreset = null;
+applyPreset(readScenePreset(new URLSearchParams()));
+update();
+});
 seed.addEventListener('input', update);
 form.addEventListener('submit', event => event.preventDefault());
 output.addEventListener('focus', () => output.select());
@@ -9171,7 +9257,12 @@ const reducedQuery = typeof matchMedia === 'function'
 ? matchMedia('(prefers-reduced-motion: reduce)')
 : { matches: false, addEventListener() {} };
 const streamView = createTerrainStreamView({ limit: 64 });
-const adaptiveLod = location.hash === '#adaptive-lod' ? createTerrainLodFocus() : null;
+const terrainMode = new Map([
+['#adaptive-lod', {adaptive:true,haze:false}],
+['#haze', {adaptive:false,haze:true}],
+['#adaptive-lod+haze', {adaptive:true,haze:true}],
+]).get(location.hash);
+const adaptiveLod = terrainMode?.adaptive ? createTerrainLodFocus() : null;
 function requestTerrain(center, view = null) {
 return renderer.request(center[0], center[1], adaptiveLod?.plan(center, view));
 }
@@ -9266,6 +9357,7 @@ try {
 renderer = createTerrainWindowRenderer(canvas, {
 buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, variant ? { lod: variant } : undefined),
 shareIndices: true,
+haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x},${z}` === plan ? 'fine' : 'coarse' : null,
 });
 const target = streamView.getTarget();

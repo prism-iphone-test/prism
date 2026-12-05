@@ -5,10 +5,11 @@ h1,p{margin:0 0 .65rem}
 .eyebrow{font-size:.8rem;letter-spacing:.14em;color:#a0d8d6}
 form,label,select,input{display:block;width:100%}
 label{margin-top:.6rem}
-select,input,a{min-height:44px;color:inherit;background:#203844;border:1px solid #81a5af;border-radius:8px;padding:.55rem .7rem;font:inherit}
+select,input,button,a{min-height:44px;color:inherit;background:#203844;border:1px solid #81a5af;border-radius:8px;padding:.55rem .7rem;font:inherit}
+button{margin-top:1rem;cursor:pointer}
 a{display:inline-flex;align-items:center;margin-top:1rem;color:#d0ffff}
 select:disabled{opacity:.65}
-select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #9ee9fa;outline-offset:2px}
+select:focus-visible,input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #9ee9fa;outline-offset:2px}
 #description,.hint{font-size:.92rem;color:#c2d7dd;margin-top:.45rem}
 
 #seed:disabled{opacity:.65}

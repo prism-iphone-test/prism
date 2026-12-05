@@ -1,9 +1,10 @@
-const generation="0491e6f9785b06a8e3f8f0f19467bf1cf9f0bea825e676a1e8c7c8bdf5ac3fde";
-const assets=[["app.mjs","cf14d766004eae3a5b849576dcfeb8f35c1e37f3438ee3360d6e6a047e098a77"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","99e5bb4495f5165caf0b0149b9b47e2d852652d01cc83691720af04c1bf55aa9"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","b8effeedfeed24b402de76193ec076d86fd192ec0a238d266c273856907c8e13"],["scene-lab.html","2cf796cd9c5877ae5f0fc162d847b9919017ed2a46cf8e42f5ca4b122b849394"],["style.css","b677cb77865731337ed28a48f9b394ee119d78f46175712a73612629cb88212a"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
+const generation="50f7d5b6617a41e6498b5c4e5476887624d5b781bdb55f6f8b872ac7d653cd17";
+const assets=[["app.mjs","827d35774782c8fc4d51fd6ee161aecab0c6751ab604fc06c08d126bc2860665"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","99e5bb4495f5165caf0b0149b9b47e2d852652d01cc83691720af04c1bf55aa9"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","ce8dc215ee5fa3d4850d719f82608c3f81787c523c82ced3ffef11bdda9b54c0"],["scene-lab.html","9122f174f86f9ec54d988144243d16ab73842b1bdc5f6e72d4e057fa5f0c691f"],["style.css","b677cb77865731337ed28a48f9b394ee119d78f46175712a73612629cb88212a"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
 
 const scope = new URL(self.registration.scope);
 const cacheName = 'prism-offline:' + encodeURIComponent(scope.href) + ':' + generation;
 const entry = new URL('index.html', scope).href;
+const sceneLabEntry = new URL('scene-lab.html', scope);
 const terrainEntry = new URL('terrain-stream.html', scope);
 const marker = new URL('.prism-offline-complete', scope).href;
 
@@ -118,6 +119,8 @@ self.addEventListener('fetch', event => {
   let key = url.href;
   if (request.mode === 'navigate' && (url.pathname === scope.pathname || url.pathname === new URL(entry).pathname)) {
     key = entry;
+  } else if (request.mode === 'navigate' && url.pathname === sceneLabEntry.pathname) {
+    key = sceneLabEntry.href;
   } else if (request.mode === 'navigate' && url.pathname === terrainEntry.pathname && url.search === '?offline=1') {
     key = terrainEntry.href;
   }
