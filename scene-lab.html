@@ -31,6 +31,14 @@
 <a id="open" href="./index.html?offline=1&amp;world=1">Open full-screen scene</a>
 <label class="link" for="scene-link">Shareable scene link</label><input id="scene-link" readonly spellcheck="false">
 <p class="hint">Links preserve the initial scene, world seed, terrain detail, sky, daylight, river and terrain inspector. Camera edits and motion toggles are not saved.</p>
+<details>
+<summary>Share an editable setup</summary>
+<label class="link" for="setup-link">Editable Scene Lab link</label>
+<input id="setup-link" readonly spellcheck="false" aria-describedby="setup-note">
+<button id="copy-setup-link" type="button" disabled>Copy setup link</button>
+<p id="copy-setup-status" class="hint" role="status"></p>
+<p class="hint" id="setup-note">Open this link in another browser to edit the same starting settings. It does not sync saved setups or camera changes.</p>
+</details>
 <section aria-label="App update" id="app-update">
 <button id="check-update" type="button">Check for update</button>
 <p id="update-status" class="hint" role="status"></p>

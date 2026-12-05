@@ -7041,12 +7041,15 @@ return (values.length === 1 ? parseSceneSeed(values[0]) : null) ?? DEFAULT_SCENE
 
 const scenes = Object.freeze([
 ['showcase', 'Coastal showcase', 'Curated warm dusk coast with grounded forest, terrain material, settlement facades, contact shade, and optional river.'],
+['showcase-shadows', 'Coastal showcase with cast shadows', 'The same coastal showcase camera and lighting, with cast shadows enabled for comparison.'],
 ['coast', 'Coastal world', 'Forest, shoreline, optional clouds and motion controls.'],
 ['roofs', 'Settlement roofs', 'Instanced architectural variation over the coastal settlement.'],
 ['trail', 'Terrain trail', 'A grounded route through the coastal settlement.'],
 ['stream', 'Streaming terrain', 'Move between nine resident terrain tiles.'],
 ['stream-haze', 'Hazy streaming terrain', 'Explore distance haze over terrain that adapts as you move.'],
 ].map(Object.freeze));
+
+const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows';
 
 const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze';
 
@@ -7056,7 +7059,7 @@ const values = params.getAll(key);
 return values.length === 1 && allowed.includes(values[0]) ? values[0] : fallback;
 };
 const scene = only('scene', scenes.map(entry => entry[0]), 'coast');
-if (scene === 'showcase') {
+if (isShowcaseScene(scene)) {
 return {
 scene,
 seed: seedFromSearch(params),
@@ -7105,10 +7108,11 @@ const { scene, detail, sky, seed, light, river, inspect } = readScenePreset(para
 const dest = new URL(isStreamingScene(scene) ? './terrain-stream.html' : './index.html', location);
 if (!isStreamingScene(scene) || scene === 'stream-haze') dest.searchParams.set('offline', '1');
 if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
-if (scene === 'showcase') {
+if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
 }
+if (scene === 'showcase-shadows') dest.searchParams.set('castshadows', '1');
 dest.searchParams.set('clouds', 'clear');
 dest.searchParams.set('light', light);
 } else if (scene === 'coast') {
@@ -7125,7 +7129,14 @@ if (detail === 'efficient') dest.searchParams.set('detail', detail);
 if (seed !== DEFAULT_SCENE_SEED) dest.searchParams.set('seed', String(seed));
 return dest;
 }
-return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isStreamingScene,readScenePreset,readSavedScenePreset,readSceneLabPreset,sceneViewerUrl};
+
+function sceneSetupUrl(params, location) {
+const canonical = readScenePreset(params);
+const url = new URL('./scene-lab.html', location);
+for (const key of presetFields) url.searchParams.set(key, String(canonical[key]));
+return url;
+}
+return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isShowcaseScene,isStreamingScene,readScenePreset,readSavedScenePreset,readSceneLabPreset,sceneViewerUrl,sceneSetupUrl};
 };
 m[29]=()=>{
 
@@ -9083,7 +9094,7 @@ dispose,
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
 m[39]=()=>{
-const {isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneViewerUrl}=load(28);
+const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(28);
 
 const form = document.getElementById('preset');
 const scene = form.elements.namedItem('scene');
@@ -9095,6 +9106,9 @@ const light = form.elements.namedItem('light');
 const river = form.elements.namedItem('river');
 const inspect = form.elements.namedItem('inspect');
 const output = document.getElementById('scene-link');
+const setupLink = document.getElementById('setup-link');
+const copySetup = document.getElementById('copy-setup-link');
+const copySetupStatus = document.getElementById('copy-setup-status');
 const open = document.getElementById('open');
 const resume = document.getElementById('resume-preset');
 const locationUrl = new URL(location.href);
@@ -9119,8 +9133,9 @@ applyPreset(readSceneLabPreset(locationUrl.searchParams, savedPreset));
 
 function update() {
 if (scene.value !== lastScene) {
+const previousScene = lastScene;
 lastScene = scene.value;
-if (scene.value === 'showcase') {
+if (isShowcaseScene(scene.value) && !isShowcaseScene(previousScene)) {
 detail.value = 'efficient';
 sky.value = 'clouds';
 light.value = 'dusk';
@@ -9128,7 +9143,7 @@ river.value = '1';
 inspect.value = 'off';
 }
 }
-const isShowcase = scene.value === 'showcase';
+const isShowcase = isShowcaseScene(scene.value);
 detail.disabled = seed.disabled = isStreamingScene(scene.value);
 sky.disabled = river.disabled = inspect.disabled = scene.value !== 'coast';
 light.disabled = isShowcase ? false : (sky.disabled || sky.value === 'off');
@@ -9149,6 +9164,9 @@ if (badSeed) {
 open.removeAttribute('href');
 open.setAttribute('aria-disabled', 'true');
 output.value = '';
+if (setupLink) setupLink.value = '';
+if (copySetup) copySetup.disabled = true;
+if (copySetupStatus) copySetupStatus.textContent = '';
 resume.hidden = !savedPreset;
 return;
 }
@@ -9157,6 +9175,9 @@ const params = new URLSearchParams(new FormData(form));
 const url = sceneViewerUrl(params, location.href);
 open.href = url.href;
 output.value = url.href;
+if (setupLink) setupLink.value = sceneSetupUrl(params, location.href).href;
+if (copySetup) copySetup.disabled = !setupLink?.value;
+if (copySetupStatus) copySetupStatus.textContent = '';
 const preset = readScenePreset(params);
 resume.hidden = !savedPreset || JSON.stringify(savedPreset) === JSON.stringify(preset);
 return preset;
@@ -9190,6 +9211,20 @@ update();
 seed.addEventListener('input', update);
 form.addEventListener('submit', event => event.preventDefault());
 output.addEventListener('focus', () => output.select());
+setupLink?.addEventListener('focus', () => setupLink.select());
+copySetup?.addEventListener('click', async () => {
+const value = setupLink?.value;
+if (!value) return;
+try {
+await navigator.clipboard.writeText(value);
+if (setupLink.value === value) copySetupStatus.textContent = 'Setup link copied.';
+} catch {
+if (setupLink.value !== value) return;
+setupLink.focus();
+setupLink.select();
+copySetupStatus.textContent = 'Clipboard unavailable. Touch and hold the link, then choose Copy.';
+}
+});
 update();
 const serviceWorker = navigator.serviceWorker;
 const registration = serviceWorker?.register(new URL('./prism-offline.mjs', location.href), {

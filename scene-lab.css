@@ -15,3 +15,5 @@ select:focus-visible,input:focus-visible,button:focus-visible,a:focus-visible{ou
 #seed:disabled{opacity:.65}
 #seed-error:empty{display:none}
 #open[aria-disabled=true]{opacity:.65}
+
+main>details>summary{box-sizing:border-box;min-height:44px;padding:.65rem 0;cursor:pointer}
