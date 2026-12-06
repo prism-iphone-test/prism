@@ -2880,8 +2880,28 @@ const hazeSurfaceOutput = `
       color = vec4(mix(result, fog, amount), 1.);
     `;
 
-function terrainWindowShaders(haze = false, localCoordinates = false) {
-const [vertex,fragment]=terrainControlShaders(haze ? hazeSurfaceOutput : undefined);
+function compactTerrainGrid(verts,cells,indices){
+const edge=cells+1;
+if((cells!==16&&cells!==32)||!(verts instanceof Float32Array)||verts.length!==4*edge*edge||
+!(indices instanceof Uint16Array)||indices.some(i=>i>=edge*edge))
+throw new RangeError('Expected a compactable indexed local terrain grid');
+const compact=new Float32Array(2*edge*edge);
+for(let i=0;i<edge*edge;i++){
+if(verts[4*i] !== (i%edge)/cells || verts[4*i+2] !== Math.floor(i/edge)/cells ||
+!Number.isFinite(verts[4*i+1]) || !Number.isFinite(verts[4*i+3]))
+throw new RangeError('Compact terrain grid is not row-major or has invalid heights');
+compact[2*i]=verts[4*i+1];
+compact[2*i+1]=verts[4*i+3];
+}
+return {compact,edge};
+}
+
+function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false) {
+if(compactGrid&&!localCoordinates)throw new RangeError('Compact terrain requires local coordinates');
+let [vertex,fragment]=terrainControlShaders(haze ? hazeSurfaceOutput : undefined);
+if(compactGrid)vertex=vertex.replace('layout(location=0) in vec4 v;',
+'layout(location=0) in vec2 heightElevation; uniform highp int gridEdge;')
+.replace('void main(){','void main(){\n  highp int j=gl_VertexID/gridEdge;\n  highp int i=gl_VertexID-j*gridEdge;\n  float invCells=1./float(gridEdge-1);\n  vec4 v=vec4(float(i)*invCells,heightElevation.x,float(j)*invCells,heightElevation.y);');
 if(!localCoordinates)return [vertex,fragment];
 return [
 vertex.replace('uniform vec3 eye;', 'uniform vec3 eye; uniform vec2 tileOffset;')
@@ -2937,11 +2957,11 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false }) {
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates);
+const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
 try {
@@ -2965,7 +2985,7 @@ gl.deleteProgram(program);
 throw e;
 }
 
-const u = Object.fromEntries(['eye','lookAt','aspect',...(localCoordinates?['tileOffset','ripplePhase']:[])].map(k=>[k,gl.getUniformLocation(program,k)]));
+const u = Object.fromEntries(['eye','lookAt','aspect',...(localCoordinates?['tileOffset','ripplePhase']:[]),...(compactGrid?['gridEdge']:[])].map(k=>[k,gl.getUniformLocation(program,k)]));
 let closed=false,bytes=0,uploads=0,released=0,indexUploads=0,sharedIndexBytes=0;
 const indexCache=[];
 let culledTiles=0,submittedTriangles=0;
@@ -2984,7 +3004,7 @@ if (slot.ownsIndex&&slot.ib) gl.deleteBuffer(slot.ib);
 const pool = createTerrainResidency({
 selectVariant,
 createTile(id) {
-const {vertices,indices,vertexOrigin} = buildMesh(id);
+const {vertices,indices,vertexOrigin,cells} = buildMesh(id);
 if(localCoordinates
 ? !Array.isArray(vertexOrigin)||vertexOrigin[0]!==id.x||vertexOrigin[1]!==id.z
 : vertexOrigin!==undefined) {
@@ -2996,6 +3016,8 @@ vertices.byteLength + indices.byteLength > 64*1024)
 throw new RangeError('Terrain tile exceeds packet format or 64 KiB cap');
 const shared=shareIndices?indexCache.find(entry=>sameIndices(entry.indices,indices)):null;
 const indexSnapshot = shareIndices&&!shared&&indexCache.length<2 ? indices.slice() : null;
+const prepared=compactGrid?compactTerrainGrid(vertices,cells,indices):null;
+const packed=prepared?.compact??vertices;
 const slot = {ownsIndex:!shared};
 try {
 slot.vao = gl.createVertexArray();
@@ -3009,9 +3031,9 @@ throw new Error('Could not allocate terrain tile');
 }
 gl.bindVertexArray(slot.vao);
 gl.bindBuffer(gl.ARRAY_BUFFER,slot.vb);
-gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER,packed,gl.STATIC_DRAW);
 gl.enableVertexAttribArray(0);
-gl.vertexAttribPointer(0,4,gl.FLOAT,false,16,0);
+gl.vertexAttribPointer(0,compactGrid?2:4,gl.FLOAT,false,compactGrid?8:16,0);
 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,slot.ib);
 if(slot.ownsIndex)gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
 if (gl.isContextLost()) throw new Error('Failed to upload terrain tile');
@@ -3031,10 +3053,11 @@ slot.ownsIndex=false;
 }
 }
 slot.count=indices.length;
+if(prepared)slot.edge=prepared.edge;
 if(localCoordinates)slot.origin=vertexOrigin.slice();
 if(cullTiles)slot.bounds=tileBounds(vertices);
 if(selectVariant)slot.variant=id.variant;
-slot.bytes=vertices.byteLength + (slot.ownsIndex?indices.byteLength:0);
+slot.bytes=packed.byteLength + (slot.ownsIndex?indices.byteLength:0);
 bytes+=slot.bytes;
 uploads++;
 return slot;
@@ -3078,6 +3101,7 @@ const dx=anchor?t.origin[0]-anchor[0]:0,dz=anchor?t.origin[1]-anchor[1]:0;
 if(cullTiles&&isClipped(t.bounds,planes,clipEye,dx,dz)){culledTiles++;continue;}
 if(cullTiles)submittedTriangles+=t.count/3;
 if(anchor)gl.uniform2f(u.tileOffset,dx,dz);
+if(compactGrid)gl.uniform1i(u.gridEdge,t.edge);
 gl.bindVertexArray(t.vao);
 gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
@@ -3107,7 +3131,7 @@ sharedIndexBytes=0;
 }
 };
 }
-return {createTerrainUploadRecovery,terrainWindowShaders,createTerrainWindowRenderer};
+return {createTerrainUploadRecovery,compactTerrainGrid,terrainWindowShaders,createTerrainWindowRenderer};
 };
 m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
@@ -9438,9 +9462,11 @@ const terrainMode = new Map([
 ['#adaptive-lod', {adaptive:true,haze:false}],
 ['#haze', {adaptive:false,haze:true}],
 ['#large-world', {adaptive:true,haze:true,large:true}],
+['#large-world+compact', {adaptive:true,haze:true,large:true,compact:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
 const largeWorld = terrainMode?.large === true;
+const compactWorld = terrainMode?.compact === true;
 const [originX,originZ] = largeWorld ? [16777216,-16777216] : [0,0];
 const adaptiveLod = terrainMode?.adaptive ? createTerrainLodFocus() : null;
 function requestTerrain(center, view = null) {
@@ -9511,6 +9537,7 @@ canvas.dataset.bytes = String(stats.bytes);
 canvas.dataset.indexUploads = String(stats.indexUploads);
 if (largeWorld && worldCenter) {
 canvas.dataset.worldTile = worldCenter.join(',');
+canvas.dataset.vertexLayout = compactWorld ? 'compact' : 'ordinary';
 canvas.dataset.culledTiles = String(stats.culledTiles);
 canvas.dataset.submittedTriangles = String(stats.submittedTriangles);
 }
@@ -9544,6 +9571,7 @@ renderer = createTerrainWindowRenderer(canvas, {
 buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, {localCoordinates:largeWorld,...(variant?{lod:variant}:{})}),
 localCoordinates: largeWorld,
 cullTiles: largeWorld,
+compactGrid: compactWorld,
 shareIndices: true,
 haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
