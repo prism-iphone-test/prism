@@ -3148,6 +3148,8 @@ const lightingLab=params.get('lighting')==='1';
 const instances=!lightingLab&&params.get('instances')==='1';
 const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
+const compactGeometryOption=params.getAll('compactGeometry');
+const compactGeometry=composedWorld&&compactGeometryOption.length===1&&compactGeometryOption[0]==='1';
 const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(30)):null;
 let terrainInspector;
 const profilerModule=composedWorld&&params.get('profile')==='1'?await Promise.resolve(load(18)):null;
@@ -3219,6 +3221,8 @@ const groundMode=composedWorld&&params.get('ground')==='1';
 const facadeMode=composedWorld&&params.get('facades')==='1';
 const facadeModule=facadeMode?await Promise.resolve(load(29)):null;
 const showcaseMode=composedWorld&&params.get('showcase')==='1';
+const reflectionOption=params.getAll('coastReflection');
+const coastReflection=showcaseMode&&!atmosphereMode&&reflectionOption.length===1&&reflectionOption[0]==='1';
 const castShadowsMode=composedWorld&&!atmosphereMode&&params.get('castshadows')==='1';
 let waterEnabled=waterMode,riverData,riverEnabled=riverMode,riverButton,contactMask,contactEnabled=contactMode,contactButton,groundEnabled=groundMode,groundButton,facadesEnabled=facadeMode,facadeButton,castShadowsEnabled=castShadowsMode,castShadowButton,castShadowFailure=null;
 let atmospherePreset=atmosphereMode?(atmosphereParam==='clear'?'clear':'mist'):null;
@@ -3363,8 +3367,9 @@ vegetationLayout??=vegetationModule.createVegetationPacket(seed,props);
 if(!vegetationPacket)groundForest();
 mesh??=selectionMesh();
 renderer=vegetationModule.createVegetationRenderer(canvas,vegetationPacket,
-composedWorld?target=>waterModule.createWaterDemoRenderer(target,waterEnabled,atmospherePreset):undefined,
-atmospherePreset);
+composedWorld?target=>waterModule.createWaterDemoRenderer(target,waterEnabled,atmospherePreset,null,null,null,
+{packedFacadeEndpoints:compactGeometry,reflectance:coastReflection}):undefined,
+atmospherePreset,null,null,{splitGround:compactGeometry});
 }else if(waterMode)renderer=waterModule.createWaterDemoRenderer(canvas,waterEnabled);
 else if(roofMode){
 roofData??=roofModule.createRoofDetailData(seed);
@@ -7148,6 +7153,7 @@ return (values.length === 1 ? parseSceneSeed(values[0]) : null) ?? DEFAULT_SCENE
 const scenes = Object.freeze([
 ['showcase', 'Coastal showcase', 'Curated warm dusk coast with grounded forest, terrain material, settlement facades, contact shade, and optional river.'],
 ['showcase-shadows', 'Coastal showcase with cast shadows', 'The same coastal showcase camera and lighting, with cast shadows enabled for comparison.'],
+['showcase-reflections', 'Coastal showcase with reflections', 'Experimental water reflections, cast shadows, and compact forest and settlement geometry.'],
 ['coast', 'Coastal world', 'Forest, shoreline, optional clouds and motion controls.'],
 ['roofs', 'Settlement roofs', 'Instanced architectural variation over the coastal settlement.'],
 ['trail', 'Terrain trail', 'A grounded route through the coastal settlement.'],
@@ -7155,7 +7161,7 @@ const scenes = Object.freeze([
 ['stream-haze', 'Hazy streaming terrain', 'Explore distance haze over terrain that adapts as you move.'],
 ].map(Object.freeze));
 
-const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows';
+const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
 const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze';
 
@@ -7218,9 +7224,13 @@ if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
 }
-if (scene === 'showcase-shadows') dest.searchParams.set('castshadows', '1');
+if (scene === 'showcase-shadows' || scene === 'showcase-reflections') dest.searchParams.set('castshadows', '1');
 dest.searchParams.set('clouds', 'clear');
 dest.searchParams.set('light', light);
+if (scene === 'showcase-reflections') {
+dest.searchParams.set('compactGeometry', '1');
+dest.searchParams.set('coastReflection', '1');
+}
 } else if (scene === 'coast') {
 for (const name of ['world', 'sky', 'wind', 'waves']) dest.searchParams.set(name, '1');
 if (sky !== 'off') dest.searchParams.set('clouds', sky === 'clouds' ? 'clear' : 'overcast');
@@ -7544,14 +7554,33 @@ FacadeSurface evaluateCoastalFacade(vec4 fData, int fLayout, vec2 fw, vec3 baseW
 }
 `;
 
-function injectFacadeMaterialShaders(vertSource, fragSource) {
+const FACADE_U_BIT = 8192;
+
+function packFacadeEndpointPayload(attributes) {
+if (!(attributes instanceof Int16Array) || attributes.length % 4 !== 0)
+throw new TypeError('Expected four packed facade lanes per vertex.');
+const packed = new Int16Array(attributes.length / 4 * 3);
+for (let i=0, j=0; i<attributes.length; i+=4, j+=3) {
+const u=attributes[i], layout=attributes[i+3];
+if ((u!==0 && u!==FACADE_ATTR_SCALE) || layout<0 || layout>=FACADE_U_BIT)
+throw new RangeError('Facade endpoint or layout cannot be packed losslessly.');
+packed[j]=attributes[i+1];
+packed[j+1]=attributes[i+2];
+packed[j+2]=layout | (u===FACADE_ATTR_SCALE ? FACADE_U_BIT : 0);
+}
+return packed;
+}
+
+function injectFacadeMaterialShaders(vertSource, fragSource, { packedEndpoint = false } = {}) {
 if (typeof vertSource !== 'string' || !vertSource.includes('layout(location=0) in vec4 v;')) {
 throw new Error('Facade vertex injection requires the control vertex shader.');
 }
 const vert = vertSource
 .replace(
 'layout(location=0) in vec4 v;',
-'layout(location=0) in vec4 v;\nlayout(location=1) in vec4 aFacade;',
+packedEndpoint
+? 'layout(location=0) in vec4 v;\nlayout(location=1) in vec3 aFacade;'
+: 'layout(location=0) in vec4 v;\nlayout(location=1) in vec4 aFacade;',
 )
 .replace(
 'out vec3 point; out float elevation; out float depth;',
@@ -7559,7 +7588,9 @@ const vert = vertSource
 )
 .replace(
 'point=v.xyz; elevation=v.w;',
-'point=v.xyz; elevation=v.w; vFacade=aFacade*vec4(.0001220703125,.0001220703125,.0001220703125,1.); vFacadeLayout=int(aFacade.w);',
+packedEndpoint
+? 'point=v.xyz; elevation=v.w; int bits=int(aFacade.z); vFacadeLayout=bits & 8191; vFacade=vec4(float((bits >> 13) & 1),aFacade.x*.0001220703125,aFacade.y*.0001220703125,float(vFacadeLayout));'
+: 'point=v.xyz; elevation=v.w; vFacade=aFacade*vec4(.0001220703125,.0001220703125,.0001220703125,1.); vFacadeLayout=int(aFacade.w);',
 );
 
 if (typeof fragSource !== 'string' || !fragSource.includes('void main(){')) {
@@ -7610,7 +7641,7 @@ return { vert, frag };
 
 throw new Error('Facade fragment injection could not locate building shading anchor.');
 }
-return {FACADE_ATTR_SCALE,FACADE_MATERIAL_MODEL,computeLegacyDuskOccupancyMask,addSettlementControlWithFacades,FACADE_MATERIAL_GLSL,injectFacadeMaterialShaders};
+return {FACADE_ATTR_SCALE,FACADE_MATERIAL_MODEL,computeLegacyDuskOccupancyMask,addSettlementControlWithFacades,FACADE_MATERIAL_GLSL,packFacadeEndpointPayload,injectFacadeMaterialShaders};
 };
 m[30]=()=>{
 const {coastalViewRay,createTerrainPicker}=load(31);
@@ -8338,11 +8369,16 @@ pine: [[0.048, 0.20, 0.15], [0.13, 0.32, 0.19]],
 broadleaf: [[0.15, 0.31, 0.12], [0.39, 0.51, 0.19]],
 };
 
-function link(gl, fragSource) {
+const splitVertex = vertex
+.replace('in vec3 origin;', 'in vec2 originXZ;')
+.replace('in float baseY;', 'in vec2 ground;')
+.replace('void main() {', 'void main() {\n  vec3 origin = vec3(originXZ.x, ground.x, originXZ.y);\n  float baseY = ground.y;');
+
+function link(gl, fragSource, splitGround) {
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate vegetation program.');
 try {
-for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragSource]]) {
+for (const [type, source] of [[gl.VERTEX_SHADER, splitGround ? splitVertex : vertex], [gl.FRAGMENT_SHADER, fragSource]]) {
 const shader = gl.createShader(type);
 if (!shader) throw new Error('Could not allocate vegetation shader.');
 try {
@@ -8363,18 +8399,18 @@ throw error;
 }
 }
 
-function createForest(gl, packet, atmosphere = null, wind = null, daylight = null) {
+function createForest(gl, packet, atmosphere = null, wind = null, daylight = null, splitGround = false) {
 let activeAtmosphere = getAtmospherePreset(atmosphere);
 let activeWind = normalizeVegetationWind(wind);
 let activeDaylight = getDaylightPreset(daylight);
 const buffers = [], arrays = [];
-const controlProgram = link(gl, fragment);
+const controlProgram = link(gl, fragment, splitGround);
 let atmoProgram = null;
 let atmoUniforms = null;
 let disposed = false;
 function ensureAtmoProgram() {
 if (atmoProgram) return;
-atmoProgram = link(gl, atmoFragment);
+atmoProgram = link(gl, atmoFragment, splitGround);
 atmoUniforms = Object.fromEntries(['eye', 'aspect', 'wind', 'colorA', 'colorB', 'trunk', ...ATMOSPHERE_UNIFORM_NAMES]
 .map(name => [name, gl.getUniformLocation(atmoProgram, name)]));
 }
@@ -8400,9 +8436,32 @@ gl.bufferData(target, data, gl.STATIC_DRAW);
 return buffer;
 }
 
+const fields = [0, 2, 3, 4, 5, 6, 7];
+const treeCount = packet.records.length / VEGETATION_STRIDE;
+let stablePending = false, groundPending = false;
+const stable = splitGround ? new Uint32Array(treeCount * 7) : null;
+const ground = splitGround ? new Uint32Array(treeCount * 2) : null;
+function separate(records) {
+const bits = new Uint32Array(records.buffer, records.byteOffset, records.length);
+let stableChanged = false, groundChanged = false;
+for (let i=0; i<treeCount; i++) {
+const src=i*VEGETATION_STRIDE;
+for (let j=0; j<7; j++) {
+const value=bits[src+fields[j]];
+if (value!==stable[i*7+j]) { stable[i*7+j]=value; stableChanged=true; }
+}
+for (let j=0; j<2; j++) {
+const value=bits[src+(j===0?1:8)];
+if (value!==ground[i*2+j]) { ground[i*2+j]=value; groundChanged=true; }
+}
+}
+return { stableChanged, groundChanged };
+}
 try {
 if (activeAtmosphere) ensureAtmoProgram();
-const records = upload(gl.ARRAY_BUFFER, packet.records);
+if (splitGround) separate(packet.records);
+const records = upload(gl.ARRAY_BUFFER, splitGround ? stable : packet.records);
+const groundBuffer = splitGround ? upload(gl.ARRAY_BUFFER, ground) : null;
 const stride = VEGETATION_STRIDE * Float32Array.BYTES_PER_ELEMENT;
 const draws = packet.groups.map(({ name, offset, count }) => {
 const template = VEGETATION_TEMPLATES[name];
@@ -8415,10 +8474,21 @@ gl.enableVertexAttribArray(0);
 gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
 upload(gl.ELEMENT_ARRAY_BUFFER, template.indices);
 gl.bindBuffer(gl.ARRAY_BUFFER, records);
-for (const [location, size, field] of [[1, 3, 0], [2, 4, 3], [3, 1, 7], [4, 1, 8]]) {
+function instanceAttribute(location, size, field, width) {
 gl.enableVertexAttribArray(location);
-gl.vertexAttribPointer(location, size, gl.FLOAT, false, stride, offset * stride + field * 4);
+gl.vertexAttribPointer(location, size, gl.FLOAT, false, width, offset * width + field * 4);
 gl.vertexAttribDivisor(location, 1);
+}
+if (splitGround) {
+for (const [location, size, field] of [[1, 2, 0], [2, 4, 2], [3, 1, 6]]) {
+instanceAttribute(location, size, field, 28);
+}
+gl.bindBuffer(gl.ARRAY_BUFFER, groundBuffer);
+instanceAttribute(4, 2, 0, 8);
+} else {
+for (const [location, size, field] of [[1, 3, 0], [2, 4, 3], [3, 1, 7], [4, 1, 8]]) {
+instanceAttribute(location, size, field, stride);
+}
 }
 return { array, count, indices: template.indices.length, colors: COLORS[name], trunk: name === 'trunk' };
 });
@@ -8453,8 +8523,30 @@ if (disposed || gl.isContextLost()) return;
 if (next.groups !== packet.groups || next.records.length !== packet.records.length) {
 throw new RangeError('Ground update must retain the vegetation layout');
 }
+if (splitGround) {
+const { stableChanged, groundChanged } = separate(next.records);
+stablePending ||= stableChanged;
+groundPending ||= groundChanged;
+if (stablePending || groundPending) {
+try {
+if (stablePending) {
+gl.bindBuffer(gl.ARRAY_BUFFER, records);
+gl.bufferSubData(gl.ARRAY_BUFFER, 0, stable);
+}
+if (groundPending) {
+gl.bindBuffer(gl.ARRAY_BUFFER, groundBuffer);
+gl.bufferSubData(gl.ARRAY_BUFFER, 0, ground);
+}
+const error = gl.getError();
+if (error !== gl.NO_ERROR) throw new Error('Vegetation ground upload failed (GL ' + error + ').');
+stablePending = groundPending = false;
+} finally { gl.bindBuffer(gl.ARRAY_BUFFER, null); }
+}
+return;
+} else {
 gl.bindBuffer(gl.ARRAY_BUFFER, records);
 gl.bufferSubData(gl.ARRAY_BUFFER, 0, next.records);
+}
 gl.bindBuffer(gl.ARRAY_BUFFER, null);
 },
 draw(eye, aspect) {
@@ -8487,7 +8579,7 @@ throw error;
 }
 }
 
-function createVegetationRenderer(canvas, packet, createTerrain = createRenderer, atmosphere = null, wind = null, daylight = null) {
+function createVegetationRenderer(canvas, packet, createTerrain = createRenderer, atmosphere = null, wind = null, daylight = null, { splitGround = false } = {}) {
 const initialAtmosphere = getAtmospherePreset(atmosphere);
 const initialWind = normalizeVegetationWind(wind);
 const initialDaylight = getDaylightPreset(daylight);
@@ -8495,7 +8587,7 @@ const terrain = createTerrain(canvas);
 const gl = canvas.getContext('webgl2');
 let forest;
 try {
-forest = createForest(gl, packet, initialAtmosphere, initialWind, initialDaylight);
+forest = createForest(gl, packet, initialAtmosphere, initialWind, initialDaylight, splitGround);
 terrain.setDaylight?.(initialDaylight);
 } catch (error) {
 if (!gl.isContextLost()) terrain.dispose();
@@ -8598,7 +8690,7 @@ CONTACT_STRENGTH,
 CONTACT_UNIFORM_NAMES,
 uploadContactShadeTexture,}=load(19);
 const {injectGroundMaterialShader}=load(22);
-const {injectFacadeMaterialShaders}=load(29);
+const {injectFacadeMaterialShaders, packFacadeEndpointPayload}=load(29);
 const {OCEAN_HORIZON_UNIFORM_NAMES, injectOceanPerimeterBlend}=load(26);
 const {CAST_SHADOW_UNIFORM_NAMES,
 createCoastalCastShadowPass,
@@ -8647,7 +8739,14 @@ uniform vec3 uDaylightSunColor;
 uniform vec3 uDaylightAmbient;
 uniform vec3 uDaylightFogColor;
 
-vec3 coastalWater(vec2 world, float elevation) {
+vec3 coastalWater(vec2 world, float elevation
+#ifdef PRISM_WATER_REFLECTANCE
+  , out vec3 surfaceNormal
+#endif
+) {
+#ifdef PRISM_WATER_REFLECTANCE
+  surfaceNormal = vec3(0., 1., 0.);
+#endif
   float depth = max(0., -elevation);
   float shelf = smoothstep(.035,.26,depth);
   float basin = smoothstep(.20,.67,depth);
@@ -8685,6 +8784,9 @@ vec3 coastalWater(vec2 world, float elevation) {
 
   float depthWeight = mix(1., .42, basin);
   vec3 waveNormal = normalize(vec3(-grad.x * depthWeight, 1., -grad.y * depthWeight));
+#ifdef PRISM_WATER_REFLECTANCE
+  surfaceNormal = waveNormal;
+#endif
   vec3 sunDir = normalize(vec3(-.55, 1., .35));
   float normalMod = max(0., dot(waveNormal, sunDir)) - sunDir.y;
 
@@ -8700,6 +8802,36 @@ vec3 coastalWater(vec2 world, float elevation) {
 }
 `;
 
+const coastalWaterColor = `sea+=.024*ripple;
+#ifdef PRISM_WATER_REFLECTANCE
+  vec3 surfaceNormal;
+  if(waterEnabled) sea=coastalWater(point.xz,elevation,surfaceNormal);
+#else
+  if(waterEnabled) sea=coastalWater(point.xz,elevation);
+#endif
+  if(uDaylightActive){float wDepth=max(0.,-elevation);sea=sea*(uDaylightAmbient*1.35+uDaylightSunColor*.42)+uDaylightSunColor*(.08*(1.-smoothstep(.04,.45,wDepth)));}
+#ifdef PRISM_WATER_REFLECTANCE
+  if(waterEnabled && elevation < -.035 && max(abs(point.x),abs(point.z)) < .995){
+    vec3 viewDir = normalize(eye - point);
+    float facing = dot(surfaceNormal, viewDir);
+    float complement = 1. - clamp(facing, 0., 1.);
+    float grazing = complement * complement;
+    float fresnel = .02037 + .97963 * grazing * grazing * complement;
+    vec3 reflected = 2. * facing * surfaceNormal - viewDir;
+    vec3 sun = uDaylightActive ? uDaylightSunDir : normalize(vec3(-.55, 1., .35));
+    float zenith = clamp(reflected.y, 0., 1.);
+    vec3 sky = uOceanHorizonColor * (1. - .28 * zenith);
+    float alignment = max(0., dot(reflected, sun));
+    float squared = alignment * alignment;
+    sky += uOceanGlowColor * (squared * squared * squared * uOceanSunGlow);
+    float depthWeight = smoothstep(.035, .22, -elevation);
+    // The authored dusk sky is brighter than the surface palette. Preserve a
+    // restrained glint without replacing its underlying depth contrast.
+    float paletteBalance = uDaylightActive ? .60 : 1.;
+    sea = mix(sea, clamp(sky, 0., 1.), fresnel * depthWeight * paletteBalance);
+  }
+#endif`;
+
 const [vertex, fragment] = controlShaders();
 const controlWaterFragment = fragment
 .replace('void main(){', shoreWater + '\nvoid main(){')
@@ -8709,7 +8841,7 @@ const controlWaterFragment = fragment
 )
 .replace(
 'sea+=.024*ripple;',
-'sea+=.024*ripple;\n  if(waterEnabled) sea=coastalWater(point.xz,elevation);\n  if(uDaylightActive){float wDepth=max(0.,-elevation);sea=sea*(uDaylightAmbient*1.35+uDaylightSunColor*.42)+uDaylightSunColor*(.08*(1.-smoothstep(.04,.45,wDepth)));}',
+coastalWaterColor,
 )
 .replace(
 'result=(roof?mix(vec3(.34,.13,.09),palette[index],.22):palette[index])*lambert;',
@@ -8817,7 +8949,7 @@ throw error;
 }
 }
 
-function createWaterDemoRenderer(canvas, enabled, atmosphere = null, wave = null, daylight = null, river = null) {
+function createWaterDemoRenderer(canvas, enabled, atmosphere = null, wave = null, daylight = null, river = null, { packedFacadeEndpoints = false, reflectance = false } = {}) {
 let activeAtmosphere = getAtmospherePreset(atmosphere);
 let activeWave = normalizeWaterWave(wave);
 let activeDaylight = getDaylightPreset(daylight);
@@ -8888,11 +9020,14 @@ vert = injected.vert;
 frag = injected.frag;
 }
 if (useFacades) {
-const injected = injectFacadeMaterialShaders(vert, frag);
+const injected = injectFacadeMaterialShaders(vert, frag, { packedEndpoint: packedFacadeEndpoints });
 vert = injected.vert;
 frag = injected.frag;
 }
-if (useOcean && !useAtmo) frag = injectOceanPerimeterBlend(frag);
+if (useOcean && !useAtmo) {
+frag = injectOceanPerimeterBlend(frag);
+if (reflectance) frag = frag.replace('#version 300 es\n', '#version 300 es\n#define PRISM_WATER_REFLECTANCE\n');
+}
 const prog = link(gl, frag, vert);
 const names = [
 'eye', 'aspect', 'waterEnabled', 'waterWave',
@@ -9032,6 +9167,11 @@ castShadowPass.setProfile(activeCastShadowProfile);
 }
 return { active: true, failed: false, failure: null };
 } catch {
+if (castShadowPass && !gl.isContextLost()) {
+activeCastShadowProfile = castShadowPass.getStats().profile;
+return { active: true, failed: false, failure: null,
+profileFallback: true, profile: activeCastShadowProfile };
+}
 castShadowPass?.dispose();
 castShadowPass = null;
 castShadowFailure = 'Cast shadows unavailable.';
@@ -9072,17 +9212,19 @@ syncClearColor();
 },
 setMesh(mesh) {
 if (disposed || gl.isContextLost()) return;
+const hasFacadePayload = mesh.facadeUv instanceof Int16Array && mesh.facadeUv.length === mesh.vertices.length;
+const facadePayload = hasFacadePayload && packedFacadeEndpoints ? packFacadeEndpointPayload(mesh.facadeUv) : mesh.facadeUv;
 gl.bindVertexArray(vao);
 gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
 gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.STATIC_DRAW);
 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
 gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
-if (mesh.facadeUv instanceof Int16Array && mesh.facadeUv.length === mesh.vertices.length) {
+if (hasFacadePayload) {
 facadeBuffer ??= gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, facadeBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, mesh.facadeUv, gl.STATIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER, facadePayload, gl.STATIC_DRAW);
 gl.enableVertexAttribArray(1);
-gl.vertexAttribPointer(1, 4, gl.SHORT, false, 8, 0);
+gl.vertexAttribPointer(1, packedFacadeEndpoints ? 3 : 4, gl.SHORT, false, packedFacadeEndpoints ? 6 : 8, 0);
 hasFacadeAttr = true;
 } else {
 gl.disableVertexAttribArray?.(1);
