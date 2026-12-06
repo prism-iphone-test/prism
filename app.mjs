@@ -363,7 +363,7 @@ return {CLOUD_SKY_MODEL,CLOUD_SKY_PRESETS,getCloudSkyPreset,normalizeCloudPhase,
 };
 m[1]=()=>{
 
-const {heightAt, terrainY}=load(42);
+const {heightAt, terrainY}=load(43);
 const {controlShaders}=load(15);
 
 const FINE_CELLS = 32;
@@ -2420,10 +2420,10 @@ return {createTerrainTrailRenderer};
 };
 m[5]=()=>{
 
-const {heightAt}=load(42);
+const {heightAt}=load(43);
 const {createTerrainMesh}=load(8);
 const {createSettlement}=load(13);
-const {createVegetationGroundSampler}=load(34);
+const {createVegetationGroundSampler}=load(35);
 
 const MAX_TRAIL_SEGMENTS = 32;
 const TRAIL_HALF_WIDTH = 0.010;
@@ -2929,8 +2929,9 @@ avoidsBuildings: samplesInsidePaintedBand === 0 && minBuildingClearance >= TRAIL
 return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAIL_PAINTED_HALF_WIDTH,BUILDING_CLEARANCE_MARGIN,REQUIRED_BUILDING_CLEARANCE,MIN_TRAIL_ELEVATION,GRID_STEP_SLOPE_HEURISTIC,TRAIL_GRADING_MODEL,distanceToBuildingFootprint,minClearanceToBuildings,segmentIntersectsInflatedOBB,createTerrainTrail,groundTrailToTerrain};
 };
 m[6]=()=>{
-const {createTerrainResidency}=load(32);
+const {createTerrainResidency}=load(33);
 const {terrainControlShaders}=load(15);
+const {createStreamedForest}=load(30);
 
 class TerrainAllocationError extends Error {}
 
@@ -2956,6 +2957,30 @@ const hazeSurfaceOutput = `
       vec3 fog = vec3(.37,.54,.62);
       color = vec4(mix(result, fog, amount), 1.);
     `;
+
+const ridgelandsAirOutput = `
+  vec3 ray = point - eye;
+  float travel = length(ray);
+  float landAir = smoothstep(.03, .15, elevation);
+  vec3 airColor = result;
+  if (landAir > 0.) {
+    float lowerDensity = exp(-2.25 * max(0., mix(eye.y, point.y, .25)));
+    float upperDensity = exp(-2.25 * max(0., mix(eye.y, point.y, .75)));
+    float density = .16 + .46 * (lowerDensity + upperDensity);
+    float opticalDepth = max(travel - .95, 0.) * density;
+    float amount = min(.59, 1. - exp(-opticalDepth));
+    float facing = max(0., dot(ray / max(travel, .001), vec3(-.786, .168, .595)));
+    vec3 airTint = mix(vec3(.39,.56,.65), vec3(.68,.64,.56), facing * facing);
+    airColor = mix(result, airTint, amount);
+  }
+  if (landAir < 1.) {
+    // Same original fog at and below the shore. Only inland transitions blend.
+    ${hazeSurfaceOutput}
+    color = vec4(mix(color.rgb, airColor, landAir), 1.);
+  } else {
+    color = vec4(airColor, 1.);
+  }
+`;
 
 const materialPeriod = 16;
 function terrainMaterialTileOrigin(x, z) {
@@ -3003,10 +3028,11 @@ compact[2*i+1]=verts[4*i+3];
 return {compact,edge};
 }
 
-function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false) {
+function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false, atmosphericDepth = false) {
 if(compactGrid&&!localCoordinates)throw new RangeError('Compact terrain requires local coordinates');
 if(weatheredMaterial&&!localCoordinates)throw new RangeError('Weathered material requires local coordinates');
-const surface = haze ? hazeSurfaceOutput : stockSurfaceOutput;
+if(atmosphericDepth&&(!weatheredMaterial||!haze))throw new RangeError('Atmospheric depth requires weathered terrain with haze');
+const surface = atmosphericDepth ? ridgelandsAirOutput : haze ? hazeSurfaceOutput : stockSurfaceOutput;
 let [vertex,fragment] = terrainControlShaders(weatheredMaterial ? materialSurface + surface : haze ? surface : undefined);
 if(compactGrid)vertex=vertex.replace('layout(location=0) in vec4 v;',
 'layout(location=0) in vec2 heightElevation; uniform highp int gridEdge;')
@@ -3071,11 +3097,12 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null }) {
+if (streamedForest && !localCoordinates) throw new RangeError('Streamed forest requires local coordinates');
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial);
+const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial,atmosphericDepth);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
 try {
@@ -3099,6 +3126,13 @@ gl.deleteProgram(program);
 throw e;
 }
 
+let forest;
+try {
+if (streamedForest) forest=createStreamedForest(gl,streamedForest.seed,streamedForest.origin);
+} catch (error) {
+if (!gl.isContextLost()) gl.deleteProgram(program);
+throw error;
+}
 const u = Object.fromEntries(['eye','lookAt','aspect',...(localCoordinates?['tileOffset','ripplePhase']:[]),...(compactGrid?['gridEdge']:[]),...(weatheredMaterial?['materialTileOrigin']:[])].map(k=>[k,gl.getUniformLocation(program,k)]));
 let closed=false,bytes=0,uploads=0,released=0,indexUploads=0,sharedIndexBytes=0;
 const indexCache=[];
@@ -3118,7 +3152,8 @@ if (slot.ownsIndex&&slot.ib) gl.deleteBuffer(slot.ib);
 const pool = createTerrainResidency({
 selectVariant,
 createTile(id) {
-const {vertices,indices,vertexOrigin,cells} = buildMesh(id);
+const mesh = buildMesh(id);
+const {vertices,indices,vertexOrigin,cells} = mesh;
 if(localCoordinates
 ? !Array.isArray(vertexOrigin)||vertexOrigin[0]!==id.x||vertexOrigin[1]!==id.z
 : vertexOrigin!==undefined) {
@@ -3133,6 +3168,7 @@ const indexSnapshot = shareIndices&&!shared&&indexCache.length<2 ? indices.slice
 const prepared=compactGrid?compactTerrainGrid(vertices,cells,indices):null;
 const packed=prepared?.compact??vertices;
 const slot = {ownsIndex:!shared};
+if(forest)slot.grove=forest.prepare(mesh);
 try {
 slot.vao = gl.createVertexArray();
 slot.vb = gl.createBuffer();
@@ -3191,7 +3227,9 @@ request(x,z,plan) { return pool.request(x,z,plan); },
 activeCenter: () => pool.activeCenter(),
 step(budget) {
 if (gl.isContextLost()) return null;
-return pool.step(budget);
+const work=pool.step(budget);
+if(forest&&work.changed)forest.publish(pool.visible());
+return work;
 },
 draw(eye,lookAt) {
 if (closed || gl.isContextLost()) return false;
@@ -3221,6 +3259,7 @@ if(weatheredMaterial)gl.uniform2f(u.materialTileOrigin,t.materialOrigin[0],t.mat
 gl.bindVertexArray(t.vao);
 gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
+forest?.draw(anchor,e,t,aspect);
 gl.bindVertexArray(null);
 return !gl.isContextLost() && gl.getError()===gl.NO_ERROR;
 },
@@ -3233,11 +3272,13 @@ fineTiles:pool.visible().filter(tile=>tile.variant==='fine').length,
 }:{}),
 ...(shareIndices?{indexUploads,sharedIndexBytes}:{}),
 ...(cullTiles?{culledTiles,submittedTriangles}:{}),
+...forest?.stats(),
 }),
 dispose() {
 if (closed) return;
 closed=true;
 pool.dispose();
+forest?.dispose();
 if (!gl.isContextLost()){
 for(const entry of indexCache)gl.deleteBuffer(entry.buffer);
 gl.deleteProgram(program);
@@ -3253,7 +3294,7 @@ m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
 const {createRenderer}=load(15);
 const {createSettlement}=load(13);
-const {addSettlementControl}=load(40);
+const {addSettlementControl}=load(41);
 const {seedFromSearch}=load(28);
 
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),quality=document.querySelector('#quality'),settlementButton=document.querySelector('#settlement');
@@ -3266,7 +3307,7 @@ const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
 const compactGeometryOption=params.getAll('compactGeometry');
 const compactGeometry=composedWorld&&compactGeometryOption.length===1&&compactGeometryOption[0]==='1';
-const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(30)):null;
+const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(31)):null;
 let terrainInspector;
 const profilerModule=composedWorld&&params.get('profile')==='1'?await Promise.resolve(load(18)):null;
 let coastalProfiler;
@@ -3327,8 +3368,8 @@ const trailRendererModule=trailMode?await Promise.resolve(load(4)):null;
 const roofModule=roofMode?await Promise.resolve(load(3)):null;
 const instanceModule=instances?await Promise.resolve(load(23)):null;
 const shadowModule=shadowMode?await Promise.resolve(load(2)):null;
-const vegetationModule=vegetation?await Promise.resolve(load(36)):null;
-const waterModule=waterMode?await Promise.resolve(load(38)):null;
+const vegetationModule=vegetation?await Promise.resolve(load(37)):null;
+const waterModule=waterMode?await Promise.resolve(load(39)):null;
 const riverMode=(composedWorld||waterMode)&&params.get('river')==='1';
 const riverModule=riverMode?await Promise.resolve(load(27)):null;
 const contactMode=composedWorld&&params.get('contact')==='1';
@@ -3854,7 +3895,7 @@ setup();
 return {};
 };
 m[8]=()=>{
-const {heightAt, terrainY}=load(42);
+const {heightAt, terrainY}=load(43);
 
 function createTerrainMesh(seed, cells) {
 if (!Number.isInteger(cells) || cells < 2 || cells > 128) throw new RangeError('cells must be 2–128');
@@ -4133,7 +4174,7 @@ height:height+inset, rotationY:t.rotationY, palette:t.palette,
 return {roofDetails};
 };
 m[13]=()=>{
-const {heightAt, terrainY}=load(42);
+const {heightAt, terrainY}=load(43);
 
 const SETTLEMENT_GENERATOR_VERSION = 'coastal-settlement-v1';
 const PROP_LIMIT = 249;
@@ -5474,7 +5515,7 @@ return {PROFILER_WARMUP_FRAMES,PROFILER_SAMPLE_FRAMES,PROFILER_MAX_INFLIGHT_GPU_
 };
 m[19]=()=>{
 
-const {heightAt}=load(42);
+const {heightAt}=load(43);
 
 const CONTACT_MASK_SIZE = 256;
 const CONTACT_SOFT_EDGE = 0.016;
@@ -6794,8 +6835,8 @@ return {OCEAN_HORIZON_UNIFORM_NAMES,SHARED_OCEAN_HORIZON_GLSL,injectOceanPerimet
 };
 m[27]=()=>{
 
-const {heightAt}=load(42);
-const {createVegetationGroundSampler}=load(34);
+const {heightAt}=load(43);
+const {createVegetationGroundSampler}=load(35);
 
 const MAX_RIVER_SEGMENTS = 32;
 const RIVER_GRID_CELLS = 96;
@@ -7276,11 +7317,12 @@ const scenes = Object.freeze([
 ['stream', 'Streaming terrain', 'Move between nine resident terrain tiles.'],
 ['stream-haze', 'Hazy streaming terrain', 'Explore distance haze over terrain that adapts as you move.'],
 ['stream-ridges', 'Weathered ridgelands', 'Explore a large-world ridge-and-valley study with filtered upland materials.'],
+['stream-wooded', 'Wooded ridgelands', 'Explore sparse upland groves on weathered ridges with atmospheric depth.'],
 ].map(Object.freeze));
 
 const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
-const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges';
+const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded';
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7335,9 +7377,10 @@ return readScenePreset(params);
 function sceneViewerUrl(params, location) {
 const { scene, detail, sky, seed, light, river, inspect } = readScenePreset(params);
 const dest = new URL(isStreamingScene(scene) ? './terrain-stream.html' : './index.html', location);
-if (!isStreamingScene(scene) || scene === 'stream-haze' || scene === 'stream-ridges') dest.searchParams.set('offline', '1');
+if (scene !== 'stream') dest.searchParams.set('offline', '1');
 if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
 if (scene === 'stream-ridges') dest.hash = 'large-world+compact+ridges+material';
+if (scene === 'stream-wooded') dest.hash = 'large-world+compact+ridges+material+air+forest';
 if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -7374,7 +7417,7 @@ return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isShowcaseScene,
 };
 m[29]=()=>{
 
-const {terrainY}=load(42);
+const {terrainY}=load(43);
 
 const FACADE_ATTR_SCALE = 8192;
 
@@ -7762,7 +7805,196 @@ throw new Error('Facade fragment injection could not locate building shading anc
 return {FACADE_ATTR_SCALE,FACADE_MATERIAL_MODEL,computeLegacyDuskOccupancyMask,addSettlementControlWithFacades,FACADE_MATERIAL_GLSL,packFacadeEndpointPayload,injectFacadeMaterialShaders};
 };
 m[30]=()=>{
-const {coastalViewRay,createTerrainPicker}=load(31);
+const {terrainControlShaders}=load(15);
+const {worldTileHeightAt}=load(1);
+const {sampleIndexedVegetationFootprint}=load(35);
+const {VEGETATION_TEMPLATES}=load(38);
+
+const treesPerTile = 6;
+const stride = 8;
+const STREAMED_TREE_LIMIT = 9 * treesPerTile;
+const STREAMED_TREE_FADE_END = .84;
+const placementGrid = [[6,6],[16,6],[26,6],[6,22],[16,22],[26,22]];
+const trunk = VEGETATION_TEMPLATES.trunk;
+const ring = Array.from({length:6}, (_,i)=>[trunk.vertices[i*3],trunk.vertices[i*3+2]]);
+function random(seed,x,z,index){
+let value=seed^Math.imul(x,0x9e3779b1)^Math.imul(z,0x85ebca77)^Math.imul(index+1,0xc2b2ae3d);
+value=Math.imul(value^(value>>>16),0x7feb352d);
+value=Math.imul(value^(value>>>15),0x846ca68b);
+return ((value^(value>>>16))>>>0)/0x100000000;
+}
+
+function buildStreamedGrove(seed, tile) {
+const {vertexOrigin:[tx,tz]}=tile;
+const records=[];
+for (let i=0;i<placementGrid.length;i++){
+const [gx,gz]=placementGrid[i];
+const x=(gx+2*Math.floor(random(seed,tx,tz,i*4)*3)-2)/32;
+const z=(gz+2*Math.floor(random(seed,tx,tz,i*4+1)*3)-2)/32;
+if(worldTileHeightAt(seed,tx+x,tz+z)<.16)continue;
+let dry=true;
+for(let dz=-2;dz<=2&&dry;dz++)for(let dx=-2;dx<=2&&dry;dx++)
+dry=worldTileHeightAt(seed,tx+x+dx/32,tz+z+dz/32)>.10;
+if(!dry)continue;
+const size=random(seed,tx,tz,i*4+2), yaw=random(seed,tx,tz,i*4+3)*Math.PI*2;
+const radius=Math.fround(.053+.028*size), height=Math.fround(.14+.085*size);
+const c=Math.fround(Math.cos(yaw)), s=Math.fround(Math.sin(yaw));
+const footprint=ring.map(([px,pz])=>({
+x:x+radius*(c*px+s*pz), z:z+radius*(-s*px+c*pz),
+}));
+const ground=sampleIndexedVegetationFootprint(tile,{x,z},footprint);
+const base=Math.min(ground.height+trunk.vertices[1]*height,ground.minimum-1e-6);
+records.push(x,ground.height,z,base,radius,height,c,s);
+}
+return Float32Array.from(records);
+}
+
+const vertex=terrainControlShaders()[0]
+.replace('layout(location=0) in vec4 v;',`
+layout(location=0) in vec3 templateVertex;
+layout(location=1) in vec4 root;
+layout(location=2) in vec4 shape;
+uniform vec2 forestAnchor;
+uniform bool trunk;
+`)
+.replace('void main(){',`void main(){
+  vec3 center=root.xyz-vec3(forestAnchor.x,0.,forestAnchor.y);
+  vec2 separation=abs(center.xz-lookAt.xz);
+  float fade=1.-smoothstep(.52,${STREAMED_TREE_FADE_END},max(separation.x,separation.y));
+  if(fade<=0.){gl_Position=vec4(2.,2.,2.,1.);return;}
+  vec3 p=templateVertex*vec3(shape.x,shape.y,shape.x)*fade;
+  vec4 v=vec4(center+vec3(shape.z*p.x+shape.w*p.z,p.y,-shape.w*p.x+shape.z*p.z),shape.z);
+  if(trunk&&templateVertex.y<0.)v.y=root.w;`);
+const fragment=`#version 300 es
+precision highp float;
+in vec3 point;
+in float elevation;
+in float depth;
+uniform vec3 eye;
+uniform bool trunk;
+out vec4 color;
+void main(){
+  vec3 n=normalize(cross(dFdx(point),dFdy(point)));
+  if(!gl_FrontFacing)n=-n;
+  vec3 albedo=trunk ? vec3(.31,.20,.115) :
+    mix(vec3(.095,.24,.145),vec3(.27,.40,.18),.5+.5*elevation);
+  float light=.55+.45*max(0.,dot(n,normalize(vec3(-.55,1.,.35))));
+  float travel=max(length(point-eye)-.55,0.);
+  float fog=min(.72,1.-exp(-travel*.65*exp(-1.7*max((eye.y+point.y)*.5,0.))));
+  color=vec4(mix(albedo*light,vec3(.37,.54,.62),fog),1.);
+}`;
+
+function createStreamedForest(gl, seed, origin) {
+const program=gl.createProgram();
+if(!program)throw new Error('Could not allocate streamed forest program');
+const buffers=[],groups=[];
+const arrays=[];
+const packed=new Float32Array(STREAMED_TREE_LIMIT*stride);
+let count=0,uploads=0,bytes=packed.byteLength,failed=false,disposed=false;
+function dispose(){
+if(disposed)return;
+disposed=true;
+count=0;
+if(!gl.isContextLost()){
+for(const array of arrays)gl.deleteVertexArray(array);
+for(const buffer of buffers)gl.deleteBuffer(buffer);
+gl.deleteProgram(program);
+}
+}
+function upload(target,data){
+const buffer=gl.createBuffer();
+if(!buffer)throw new Error('Could not allocate streamed forest buffer');
+buffers.push(buffer);
+gl.bindBuffer(target,buffer);
+gl.bufferData(target,data,typeof data==='number'?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);
+return buffer;
+}
+try{
+for(const [kind,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
+const shader=gl.createShader(kind);
+if(!shader)throw new Error('Could not allocate streamed forest shader');
+try{
+gl.shaderSource(shader,source);
+gl.compileShader(shader);
+if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));
+gl.attachShader(program,shader);
+}finally{gl.deleteShader(shader);}
+}
+gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+const instances=upload(gl.ARRAY_BUFFER,packed.byteLength);
+for(const [isTrunk,mesh] of [[true,trunk],[false,VEGETATION_TEMPLATES.pine]]){
+const vao=gl.createVertexArray();
+if(!vao)throw new Error('Could not allocate streamed forest VAO');
+arrays.push(vao);
+gl.bindVertexArray(vao);
+upload(gl.ARRAY_BUFFER,mesh.vertices);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+upload(gl.ELEMENT_ARRAY_BUFFER,mesh.indices);
+gl.bindBuffer(gl.ARRAY_BUFFER,instances);
+for(const location of [1,2]){
+gl.enableVertexAttribArray(location);
+gl.vertexAttribPointer(location,4,gl.FLOAT,false,stride*4,(location-1)*16);
+gl.vertexAttribDivisor(location,1);
+}
+groups.push({isTrunk,vao,count:mesh.indices.length});
+bytes+=mesh.vertices.byteLength+mesh.indices.byteLength;
+}
+gl.bindVertexArray(null);
+gl.bindBuffer(gl.ARRAY_BUFFER,null);
+if(gl.getError()!==gl.NO_ERROR)throw new Error('Streamed forest setup failed');
+const u=Object.fromEntries(['eye','lookAt','aspect','forestAnchor','trunk'].map(name=>[name,gl.getUniformLocation(program,name)]));
+return {
+prepare:tile=>buildStreamedGrove(seed,tile),
+publish(tiles){
+if(disposed||gl.isContextLost())return;
+let end=0;
+for(const {origin:tileOrigin,grove} of tiles){
+if(end+grove.length>packed.length)throw new Error('Streamed forest exceeds its instance limit');
+packed.set(grove,end);
+for(let i=end;i<end+grove.length;i+=stride){
+packed[i]+=tileOrigin[0]-origin[0];
+packed[i+2]+=tileOrigin[1]-origin[1];
+}
+end+=grove.length;
+}
+count=0;
+failed=false;
+if(end){
+gl.bindBuffer(gl.ARRAY_BUFFER,instances);
+gl.bufferSubData(gl.ARRAY_BUFFER,0,packed.subarray(0,end));
+gl.bindBuffer(gl.ARRAY_BUFFER,null);
+failed=gl.getError()!==gl.NO_ERROR;
+if(!failed){count=end/stride;uploads++;}
+}
+},
+draw(anchor,eye,target,aspect){
+if(!count||disposed||gl.isContextLost())return;
+gl.useProgram(program);
+gl.uniform3fv(u.eye,eye);
+gl.uniform3fv(u.lookAt,target);
+gl.uniform1f(u.aspect,aspect);
+gl.uniform2f(u.forestAnchor,anchor[0]-origin[0],anchor[1]-origin[1]);
+for(const group of groups){
+gl.uniform1i(u.trunk,+group.isTrunk);
+gl.bindVertexArray(group.vao);
+gl.drawElementsInstanced(gl.TRIANGLES,group.count,gl.UNSIGNED_SHORT,0,count);
+}
+},
+stats:()=>({forestTrees:count,forestDraws:count?groups.length:0,forestUploads:uploads,
+forestBytes:disposed?0:bytes,forestFailed:failed}),
+dispose,
+};
+}catch(error){
+dispose();
+throw error;
+}
+}
+return {STREAMED_TREE_LIMIT,STREAMED_TREE_FADE_END,buildStreamedGrove,createStreamedForest};
+};
+m[31]=()=>{
+const {coastalViewRay,createTerrainPicker}=load(32);
 
 function makeTerrainTapTracker(slop=7){
 const active=new Map();
@@ -7839,7 +8071,7 @@ return { reset(){lastTerrain=undefined;pick=undefined;taps.reset();if(armed)labe
 }
 return {makeTerrainTapTracker,attachTerrainInspector};
 };
-m[31]=()=>{
+m[32]=()=>{
 const eps=1e-10;
 const finite3=v=>v?.length===3&&Number.isFinite(v[0])&&Number.isFinite(v[1])&&Number.isFinite(v[2]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -7904,7 +8136,7 @@ return hit;
 }
 return {coastalViewRay,createTerrainPicker};
 };
-m[32]=()=>{
+m[33]=()=>{
 function createTerrainResidency({ createTile, retireTile, selectVariant = null }) {
 if (typeof createTile !== 'function' || typeof retireTile !== 'function')
 throw new TypeError('Tile lifecycle callbacks are required');
@@ -7989,7 +8221,7 @@ sweep();
 }
 return {createTerrainResidency};
 };
-m[33]=()=>{
+m[34]=()=>{
 
 const TERRAIN_STREAM_VIEW_MODEL = Object.freeze({
 kind: 'continuous-resident-window-terrain-view',
@@ -8188,9 +8420,9 @@ return `${clamp(focus[0], x - 1, x + 1)},${clamp(focus[1], z - 1, z + 1)}`;
 }
 return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView,createTerrainLodFocus};
 };
-m[34]=()=>{
-const {VEGETATION_STRIDE}=load(35);
-const {VEGETATION_TEMPLATES}=load(37);
+m[35]=()=>{
+const {VEGETATION_STRIDE}=load(36);
+const {VEGETATION_TEMPLATES}=load(38);
 
 const CLEARANCE = 1e-6; // Float32 transform/readback tolerance in scene units.
 const cross = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
@@ -8213,6 +8445,32 @@ result.push({ x: from.x + t * (to.x - from.x), z: from.z + t * (to.z - from.z) }
 }
 }
 return result;
+}
+
+function sampleIndexedVegetationFootprint({ vertices, indices }, center, ring) {
+const x = ring.map(p => p.x), z = ring.map(p => p.z);
+const left = Math.min(center.x, ...x), right = Math.max(center.x, ...x);
+const near = Math.min(center.z, ...z), far = Math.max(center.z, ...z);
+let height, minimum = Infinity;
+for (let i = 0; i < indices.length; i += 3) {
+const a = indices[i] * 4, b = indices[i + 1] * 4, c = indices[i + 2] * 4;
+if (Math.min(vertices[a], vertices[b], vertices[c]) > right ||
+Math.max(vertices[a], vertices[b], vertices[c]) < left ||
+Math.min(vertices[a + 2], vertices[b + 2], vertices[c + 2]) > far ||
+Math.max(vertices[a + 2], vertices[b + 2], vertices[c + 2]) < near) continue;
+const triangle = [a, b, c].map(k => ({x: vertices[k], y: vertices[k + 1], z: vertices[k + 2]}));
+const [p, q, r] = triangle;
+const orientation = Math.sign(cross(p, q, r));
+if (!orientation) continue;
+if (height === undefined && cross(p, q, center) * orientation >= 0 &&
+cross(q, r, center) * orientation >= 0 && cross(r, p, center) * orientation >= 0)
+height = atTriangle(triangle, center);
+const overlap = clip(clip(clip(ring, p, q, orientation), q, r, orientation), r, p, orientation);
+for (const point of overlap) minimum = Math.min(minimum, atTriangle(triangle, point));
+}
+if (!Number.isFinite(height) || !Number.isFinite(minimum))
+throw new RangeError('Forest footprint lies outside the submitted tile');
+return {height, minimum};
 }
 
 function createVegetationGroundSampler({ vertices, indices }, cells) {
@@ -8287,10 +8545,10 @@ records[i + 8] = Math.min(center + trunk[1] * height, surface.minimumUnder(footp
 }
 return { records, groups: packet.groups };
 }
-return {createVegetationGroundSampler,groundVegetationPacket};
+return {sampleIndexedVegetationFootprint,createVegetationGroundSampler,groundVegetationPacket};
 };
-m[35]=()=>{
-const {heightAt, terrainY}=load(42);
+m[36]=()=>{
+const {heightAt, terrainY}=load(43);
 
 const VEGETATION_LIMIT = 256;
 const VEGETATION_STRIDE = 9;
@@ -8352,7 +8610,7 @@ return { records, groups: groups.filter(group => group.count > 0) };
 }
 return {VEGETATION_LIMIT,VEGETATION_STRIDE,createVegetationLayout,createVegetationPacket};
 };
-m[36]=()=>{
+m[37]=()=>{
 const {createRenderer}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -8361,10 +8619,10 @@ getAtmospherePreset,}=load(16);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
 getDaylightPreset,}=load(20);
-const {VEGETATION_STRIDE}=load(35);
-const {VEGETATION_TEMPLATES}=load(37);
-const {groundVegetationPacket}=load(34);
-const {createVegetationPacket}=load(35);
+const {VEGETATION_STRIDE}=load(36);
+const {VEGETATION_TEMPLATES}=load(38);
+const {groundVegetationPacket}=load(35);
+const {createVegetationPacket}=load(36);
 
 const VEGETATION_WIND_MODEL = Object.freeze({
 kind: 'height-weighted-vertex-sway',
@@ -8758,7 +9016,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {groundVegetationPacket,createVegetationPacket,VEGETATION_WIND_MODEL,normalizeVegetationWind,createVegetationRenderer};
 };
-m[37]=()=>{
+m[38]=()=>{
 function radial(sides, rings, phase = 0) {
 const values = [], indices = [];
 const rows = rings.map(([y, radius], ring) => {
@@ -8789,7 +9047,7 @@ broadleaf: radial(8, [[0.26, 0], [0.50, 0.95], [0.72, 1], [0.92, 0.57], [1, 0]],
 });
 return {VEGETATION_TEMPLATES};
 };
-m[38]=()=>{
+m[39]=()=>{
 const {controlShaders}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -9459,7 +9717,7 @@ dispose,
 }
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
-m[39]=()=>{
+m[40]=()=>{
 const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(28);
 
 const form = document.getElementById('preset');
@@ -9659,8 +9917,8 @@ checkUpdate.disabled = false;
 }
 return {};
 };
-m[40]=()=>{
-const {terrainY}=load(42);
+m[41]=()=>{
+const {terrainY}=load(43);
 
 function addSettlementControl(terrain, props) {
 const vertices = [...terrain.vertices], indices = [...terrain.indices];
@@ -9705,10 +9963,10 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 }
 return {addSettlementControl};
 };
-m[41]=()=>{
+m[42]=()=>{
 const {createRidgedUplandSampler, createWorldTerrainTile}=load(1);
 const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
-const {createTerrainStreamView, createTerrainLodFocus}=load(33);
+const {createTerrainStreamView, createTerrainLodFocus}=load(34);
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -9723,9 +9981,12 @@ const terrainMode = new Map([
 ['#haze', {adaptive:false,haze:true}],
 ['#large-world', {adaptive:true,haze:true,large:true}],
 ['#large-world+compact', {adaptive:true,haze:true,large:true,compact:true}],
+['#large-world+compact+forest', {adaptive:true,haze:true,large:true,compact:true,forest:true}],
 ['#large-world+compact+material', {adaptive:true,haze:true,large:true,compact:true,material:true}],
 ['#large-world+compact+ridges', {adaptive:true,haze:true,large:true,compact:true,ridges:true}],
 ['#large-world+compact+ridges+material', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true}],
+['#large-world+compact+ridges+material+air', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true}],
+['#large-world+compact+ridges+material+air+forest', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
 const largeWorld = terrainMode?.large === true;
@@ -9804,6 +10065,12 @@ canvas.dataset.vertexLayout = compactWorld ? 'compact' : 'ordinary';
 canvas.dataset.culledTiles = String(stats.culledTiles);
 canvas.dataset.submittedTriangles = String(stats.submittedTriangles);
 }
+if (terrainMode?.forest) {
+canvas.dataset.forestTrees = String(stats.forestTrees);
+canvas.dataset.forestDraws = String(stats.forestDraws);
+canvas.dataset.forestBytes = String(stats.forestBytes);
+canvas.dataset.forestUploads = String(stats.forestUploads);
+}
 if (adaptiveLod) {
 canvas.dataset.fineTiles = String(stats.fineTiles);
 canvas.dataset.drawnTriangles = String(stats.drawnTriangles);
@@ -9817,6 +10084,7 @@ setStatus(`Moving toward ${state.target.join(', ')} · Tile ${state.activeCenter
 setStatus(`Tile ${state.activeCenter.join(', ')} · ${stats.visibleTiles} visible tiles · Seed ${seed}`);
 }
 
+if (stats.forestFailed) setStatus('Terrain rendered. Forest upload unavailable.');
 if (state.needsFrame || (adaptiveLod && requested)) requestFrame();
 } catch (e) {
 if (!lost && document.visibilityState === 'visible' && uploadRecovery.canRetry(e)) {
@@ -9840,6 +10108,8 @@ localCoordinates: largeWorld,
 cullTiles: largeWorld,
 compactGrid: compactWorld,
 weatheredMaterial: terrainMode?.material === true,
+atmosphericDepth: terrainMode?.air === true,
+streamedForest: terrainMode?.forest ? {seed,origin:[originX,originZ]} : null,
 shareIndices: true,
 haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
@@ -9903,7 +10173,7 @@ type: 'module', updateViaCache: 'none'
 }
 return {};
 };
-m[42]=()=>{
+m[43]=()=>{
 function heightAt(seed, x, z) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
 throw new RangeError('seed must be an unsigned 32-bit integer');
@@ -9954,5 +10224,5 @@ return Math.max(0, elevation) * 0.62;
 }
 return {heightAt,terrainY};
 };
-const routes={"scene-lab.html":39,"terrain-stream.html":41};
+const routes={"scene-lab.html":40,"terrain-stream.html":42};
 await load(routes[new URL(location.href).pathname.split('/').pop()]??7);
