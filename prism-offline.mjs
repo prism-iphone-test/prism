@@ -1,5 +1,5 @@
-const generation="abed59829936fa70dc41b6a4e7f01a0842bbbfa9892bb79305368816fe43b94b";
-const assets=[["app.mjs","3d4bb7ed26d93ed8693931f9c0b8776da076c5241d86e9543334d0185824c147"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","a640a0bb49733be97bea55f3424980a867f701657bdd4c94dfa52355f76cdb87"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","35ac88e7f01685e00af6919c7fd38e123c395ce77aa92d82076aceb94b18b245"],["scene-lab.html","cf5f9f57aaf47797f4859da5706512d61286ceb7cd83e7a445817b6fa8e449bd"],["style.css","6a5ac4c557547d93686cd2a205a5049c93f6369046169ae4b6e80b87d3e0a593"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
+const generation="222a668ecae31a641734926181db61a0cc275634dffd10adc2c616d97cae178c";
+const assets=[["app.mjs","69c6bdd89f3d2e1457fda30ad677fc9a4a82b02c8ae885c7d29d8824eb89949a"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","a640a0bb49733be97bea55f3424980a867f701657bdd4c94dfa52355f76cdb87"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","35ac88e7f01685e00af6919c7fd38e123c395ce77aa92d82076aceb94b18b245"],["scene-lab.html","cf5f9f57aaf47797f4859da5706512d61286ceb7cd83e7a445817b6fa8e449bd"],["style.css","6a5ac4c557547d93686cd2a205a5049c93f6369046169ae4b6e80b87d3e0a593"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
 
 const scope = new URL(self.registration.scope);
 const cacheName = 'prism-offline:' + encodeURIComponent(scope.href) + ':' + generation;
@@ -121,7 +121,7 @@ self.addEventListener('fetch', event => {
     key = entry;
   } else if (request.mode === 'navigate' && url.pathname === sceneLabEntry.pathname) {
     key = sceneLabEntry.href;
-  } else if (request.mode === 'navigate' && url.pathname === terrainEntry.pathname && url.search === '?offline=1') {
+  } else if (request.mode === 'navigate' && url.pathname === terrainEntry.pathname && (url.search === '' || url.search === '?offline=1')) {
     key = terrainEntry.href;
   }
   if (request.mode === 'navigate' && url.pathname.endsWith('.html')) {

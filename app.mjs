@@ -836,7 +836,7 @@ west: Boolean(transitions.west),
 });
 }
 
-function buildWorldFineTile(seed, tx, tz, transitions, stitched, sampleHeight) {
+function buildWorldFineTile(seed, tx, tz, transitions, stitched, sampleHeight, vertexOrigin) {
 const edge = FINE_CELLS + 1; // 33
 const baseGx = tx * FINE_CELLS;
 const baseGz = tz * FINE_CELLS;
@@ -846,9 +846,9 @@ for (let j = 0; j <= FINE_CELLS; j++) {
 const gz = baseGz + j;
 for (let k = 0; k <= FINE_CELLS; k++) {
 const [x, y, z, h] = sampleWorldGridVertex(seed, baseGx + k, gz, { sampleHeight });
-vertices[v++] = x;
+vertices[v++] = vertexOrigin ? x - tx : x;
 vertices[v++] = y;
-vertices[v++] = z;
+vertices[v++] = vertexOrigin ? z - tz : z;
 vertices[v++] = h;
 }
 }
@@ -918,6 +918,7 @@ return Object.freeze({
 id: `tile_${tx}_${tz}_fine`,
 key: `${tx},${tz}:fine`,
 seed,
+...(vertexOrigin ? { vertexOrigin } : {}),
 tx,
 tz,
 bounds: Object.freeze({ minX: tx, maxX: tx + 1, minZ: tz, maxZ: tz + 1 }),
@@ -934,7 +935,7 @@ indexBytes: indices.byteLength,
 });
 }
 
-function buildWorldCoarseTile(seed, tx, tz, sampleHeight) {
+function buildWorldCoarseTile(seed, tx, tz, sampleHeight, vertexOrigin) {
 const edge = COARSE_CELLS + 1; // 17
 const baseGx = tx * FINE_CELLS;
 const baseGz = tz * FINE_CELLS;
@@ -947,9 +948,9 @@ const gz = baseGz + j * 2;
 for (let k = 0; k <= COARSE_CELLS; k++) {
 const gx = baseGx + k * 2;
 const [x, y, z, h] = sampleWorldGridVertex(seed, gx, gz, { sampleHeight });
-vertices[v++] = x;
+vertices[v++] = vertexOrigin ? x - tx : x;
 vertices[v++] = y;
-vertices[v++] = z;
+vertices[v++] = vertexOrigin ? z - tz : z;
 vertices[v++] = h;
 if (j < COARSE_CELLS && k < COARSE_CELLS) {
 const a = j * edge + k;
@@ -963,6 +964,7 @@ return Object.freeze({
 id: `tile_${tx}_${tz}_coarse`,
 key: `${tx},${tz}:coarse`,
 seed,
+...(vertexOrigin ? { vertexOrigin } : {}),
 tx,
 tz,
 bounds: Object.freeze({ minX: tx, maxX: tx + 1, minZ: tz, maxZ: tz + 1 }),
@@ -988,6 +990,7 @@ lod = checkerboardTileLod(tx, tz),
 stitched = true,
 transitions = null,
 sampleHeight = worldTileHeightAt,
+localCoordinates = false,
 } = {},
 ) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
@@ -999,11 +1002,16 @@ throw new RangeError('tx and tz must be integers');
 if (lod !== 'fine' && lod !== 'coarse') {
 throw new RangeError(`lod must be 'fine' or 'coarse', got ${lod}`);
 }
+if (typeof localCoordinates !== 'boolean') throw new TypeError('localCoordinates must be boolean');
+if (localCoordinates && (Math.abs(tx)>0x40000000 || Math.abs(tz)>0x40000000)) {
+throw new RangeError('Local terrain origins exceed the residency envelope');
+}
+const vertexOrigin = localCoordinates ? Object.freeze([tx, tz]) : null;
 if (lod === 'coarse') {
-return buildWorldCoarseTile(seed, tx, tz, sampleHeight);
+return buildWorldCoarseTile(seed, tx, tz, sampleHeight, vertexOrigin);
 }
 const normTransitions = normalizeTransitions(lod, stitched, transitions);
-return buildWorldFineTile(seed, tx, tz, normTransitions, stitched, sampleHeight);
+return buildWorldFineTile(seed, tx, tz, normTransitions, stitched, sampleHeight, vertexOrigin);
 }
 
 function createCheckerboardTileWindow(
@@ -2872,15 +2880,68 @@ const hazeSurfaceOutput = `
       color = vec4(mix(result, fog, amount), 1.);
     `;
 
-function terrainWindowShaders(haze = false) {
-return terrainControlShaders(haze ? hazeSurfaceOutput : undefined);
+function terrainWindowShaders(haze = false, localCoordinates = false) {
+const [vertex,fragment]=terrainControlShaders(haze ? hazeSurfaceOutput : undefined);
+if(!localCoordinates)return [vertex,fragment];
+return [
+vertex.replace('uniform vec3 eye;', 'uniform vec3 eye; uniform vec2 tileOffset;')
+.replace('vec3 delta = v.xyz-eye;', 'vec3 localPosition=v.xyz+vec3(tileOffset.x,0.,tileOffset.y); vec3 delta=localPosition-eye;')
+.replace('point=v.xyz;', 'point=localPosition;'),
+fragment.replace('precision highp float;', 'precision highp float; uniform vec2 ripplePhase;')
+.replace('sin(point.x*113.+sin(point.z*33.)*2.+point.z*47.)',
+'sin(point.x*113.+sin(point.z*33.+ripplePhase.x)*2.+point.z*47.+ripplePhase.y)'),
+];
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false }) {
+const tau=2*Math.PI;
+function localEye(p,anchor) {
+return [p[0]-anchor[0],p[1],p[2]-anchor[1]];
+}
+
+const addScaled = (a,b,k) => [a[0]+k*b[0],a[1]+k*b[1],a[2]+k*b[2]];
+function tileBounds(vertices) {
+const lo=[Infinity,Infinity,Infinity], hi=[-Infinity,-Infinity,-Infinity];
+for(let i=0;i<vertices.length;i+=4) for(let d=0;d<3;d++) {
+const n=vertices[i+d];
+if(!Number.isFinite(n))return null;
+lo[d]=Math.min(lo[d],n); hi[d]=Math.max(hi[d],n);
+}
+return vertices.length?{lo,hi}:null;
+}
+function terrainClip(eye,target,aspect) {
+const d=addScaled(target,eye,-1).map(Math.fround);
+const total=Math.hypot(...d), horizontal=Math.hypot(d[0],d[2]);
+if(!(total>1e-6&&horizontal>1e-6&&aspect>0&&Number.isFinite(total)&&Number.isFinite(aspect)))return null;
+const f=d.map(n=>n/total), r=[-d[2]/horizontal,0,d[0]/horizontal];
+const up=[-r[2]*f[1],r[2]*f[0]-r[0]*f[2],r[0]*f[1]];
+const size=1.9*Math.min(1,aspect), side=size/aspect;
+return [
+[addScaled(f,r,side),0],[addScaled(f,r,-side),0],
+[addScaled(f,up,size),0],[addScaled(f,up,-size),0],
+[f.map(n=>n*2.02531646),-.20253165],[f.map(n=>n*-.02531646),.20253165],
+];
+}
+function isClipped(bounds,planes,eye,dx,dz) {
+if(!bounds||!planes)return false;
+const {lo,hi}=bounds;
+return planes.some(([plane,bias])=>{
+let value=bias;
+let magnitude=Math.abs(bias);
+for(let i=0;i<3;i++){
+const offset=i===0?dx:i===2?dz:0;
+const min=Math.fround(lo[i]+offset),max=Math.fround(hi[i]+offset);
+value+=plane[i]*((plane[i]>=0?max:min)-eye[i]);
+magnitude+=Math.abs(plane[i])*(Math.abs(eye[i])+Math.max(Math.abs(min),Math.abs(max)));
+}
+return value < -1e-4*(1+magnitude);
+});
+}
+
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false }) {
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = terrainWindowShaders(haze);
+const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
 try {
@@ -2904,9 +2965,10 @@ gl.deleteProgram(program);
 throw e;
 }
 
-const u = Object.fromEntries(['eye','lookAt','aspect'].map(k=>[k,gl.getUniformLocation(program,k)]));
+const u = Object.fromEntries(['eye','lookAt','aspect',...(localCoordinates?['tileOffset','ripplePhase']:[])].map(k=>[k,gl.getUniformLocation(program,k)]));
 let closed=false,bytes=0,uploads=0,released=0,indexUploads=0,sharedIndexBytes=0;
 const indexCache=[];
+let culledTiles=0,submittedTriangles=0;
 function sameIndices(a,b){
 if(a.length!==b.length)return false;
 for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
@@ -2922,7 +2984,12 @@ if (slot.ownsIndex&&slot.ib) gl.deleteBuffer(slot.ib);
 const pool = createTerrainResidency({
 selectVariant,
 createTile(id) {
-const {vertices,indices} = buildMesh(id);
+const {vertices,indices,vertexOrigin} = buildMesh(id);
+if(localCoordinates
+? !Array.isArray(vertexOrigin)||vertexOrigin[0]!==id.x||vertexOrigin[1]!==id.z
+: vertexOrigin!==undefined) {
+throw new RangeError('Terrain packet coordinate space does not match renderer');
+}
 if (!(vertices instanceof Float32Array) || vertices.length%4 ||
 !(indices instanceof Uint16Array) || indices.length%3 || !indices.length ||
 vertices.byteLength + indices.byteLength > 64*1024)
@@ -2964,6 +3031,8 @@ slot.ownsIndex=false;
 }
 }
 slot.count=indices.length;
+if(localCoordinates)slot.origin=vertexOrigin.slice();
+if(cullTiles)slot.bounds=tileBounds(vertices);
 if(selectVariant)slot.variant=id.variant;
 slot.bytes=vertices.byteLength + (slot.ownsIndex?indices.byteLength:0);
 bytes+=slot.bytes;
@@ -2993,10 +3062,22 @@ if (!visible.length) return false;
 gl.viewport(0,0,canvas.width,canvas.height);
 gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
 gl.useProgram(program);
-gl.uniform3fv(u.eye,eye);
-gl.uniform3fv(u.lookAt,lookAt);
-gl.uniform1f(u.aspect,canvas.width/canvas.height);
+const anchor=localCoordinates?pool.activeCenter():null;
+const e=anchor?localEye(eye,anchor):eye;
+const t=anchor?localEye(lookAt,anchor):lookAt;
+gl.uniform3fv(u.eye,e);
+gl.uniform3fv(u.lookAt,t);
+if(anchor)gl.uniform2f(u.ripplePhase,(anchor[1]*33)%tau,(anchor[0]*113+anchor[1]*47)%tau);
+const aspect=canvas.width/canvas.height;
+gl.uniform1f(u.aspect,aspect);
+const clipEye=cullTiles?Array.from(e,Math.fround):null;
+const planes=cullTiles?terrainClip(clipEye,Array.from(t,Math.fround),Math.fround(aspect)):null;
+culledTiles=0;submittedTriangles=0;
 for (const t of visible) {
+const dx=anchor?t.origin[0]-anchor[0]:0,dz=anchor?t.origin[1]-anchor[1]:0;
+if(cullTiles&&isClipped(t.bounds,planes,clipEye,dx,dz)){culledTiles++;continue;}
+if(cullTiles)submittedTriangles+=t.count/3;
+if(anchor)gl.uniform2f(u.tileOffset,dx,dz);
 gl.bindVertexArray(t.vao);
 gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
@@ -3011,6 +3092,7 @@ drawnTriangles:pool.visible().reduce((sum,tile)=>sum+tile.count/3,0),
 fineTiles:pool.visible().filter(tile=>tile.variant==='fine').length,
 }:{}),
 ...(shareIndices?{indexUploads,sharedIndexBytes}:{}),
+...(cullTiles?{culledTiles,submittedTriangles}:{}),
 }),
 dispose() {
 if (closed) return;
@@ -9355,11 +9437,14 @@ const streamView = createTerrainStreamView({ limit: 64 });
 const terrainMode = new Map([
 ['#adaptive-lod', {adaptive:true,haze:false}],
 ['#haze', {adaptive:false,haze:true}],
+['#large-world', {adaptive:true,haze:true,large:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
+const largeWorld = terrainMode?.large === true;
+const [originX,originZ] = largeWorld ? [16777216,-16777216] : [0,0];
 const adaptiveLod = terrainMode?.adaptive ? createTerrainLodFocus() : null;
 function requestTerrain(center, view = null) {
-return renderer.request(center[0], center[1], adaptiveLod?.plan(center, view));
+return renderer.request(center[0]+originX, center[1]+originZ, adaptiveLod?.plan(center, view));
 }
 const uploadRecovery = createTerrainUploadRecovery();
 
@@ -9392,7 +9477,8 @@ if (!work) return;
 if (work.pending === 0) uploadRecovery.reset();
 if (work.built > maxFrameUploads) maxFrameUploads = work.built;
 
-const committed = renderer.activeCenter();
+const worldCenter = renderer.activeCenter();
+const committed = worldCenter && [worldCenter[0]-originX,worldCenter[1]-originZ];
 const state = streamView.step({
 timestamp: typeof timestamp === 'number' ? timestamp : performance.now(),
 committedCenter: committed,
@@ -9406,7 +9492,7 @@ const requested = state.requestCenter ? requestTerrain(state.requestCenter, stat
 if (state.ready && state.view) {
 if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 const [vx, vz] = state.view;
-const target = [vx + .5, .09, vz + .5];
+const target = [originX + vx + .5, .09, originZ + vz + .5];
 const eye = [target[0] + .61, 1.14, target[2] + .73];
 if (!renderer.draw(eye, target)) { setStatus('Terrain frame did not complete.'); return; }
 canvas.dataset.frames = String(++frames);
@@ -9423,6 +9509,11 @@ canvas.dataset.maxResident = String(maxResident);
 canvas.dataset.maxFrameUploads = String(maxFrameUploads);
 canvas.dataset.bytes = String(stats.bytes);
 canvas.dataset.indexUploads = String(stats.indexUploads);
+if (largeWorld && worldCenter) {
+canvas.dataset.worldTile = worldCenter.join(',');
+canvas.dataset.culledTiles = String(stats.culledTiles);
+canvas.dataset.submittedTriangles = String(stats.submittedTriangles);
+}
 if (adaptiveLod) {
 canvas.dataset.fineTiles = String(stats.fineTiles);
 canvas.dataset.drawnTriangles = String(stats.drawnTriangles);
@@ -9450,10 +9541,12 @@ setStatus(e instanceof Error ? e.message : String(e));
 function start() {
 try {
 renderer = createTerrainWindowRenderer(canvas, {
-buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, variant ? { lod: variant } : undefined),
+buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, {localCoordinates:largeWorld,...(variant?{lod:variant}:{})}),
+localCoordinates: largeWorld,
+cullTiles: largeWorld,
 shareIndices: true,
 haze: terrainMode?.haze === true,
-selectVariant: adaptiveLod ? (x, z, plan) => `${x},${z}` === plan ? 'fine' : 'coarse' : null,
+selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
 });
 const target = streamView.getTarget();
 adaptiveLod?.reset(target);
@@ -9500,6 +9593,7 @@ renderer?.dispose(); renderer = undefined;
 streamView.onContextLost();
 delete canvas.dataset.tile;
 delete canvas.dataset.viewPos;
+if(largeWorld)delete canvas.dataset.worldTile;
 setStatus('Graphics paused. Waiting for recovery…');
 });
 canvas.addEventListener('webglcontextrestored', () => { lost = false; start(); });
