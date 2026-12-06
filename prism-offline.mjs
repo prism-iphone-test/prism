@@ -1,5 +1,5 @@
-const generation="760e789c47a841e57f234bec74e99953b29ee69fbdf3a0ffbf4e38cf195a5b3a";
-const assets=[["app.mjs","8c61025c0ffe83b264ae88f8258479c65912189bdb7f43258d2097299861d5dc"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","a640a0bb49733be97bea55f3424980a867f701657bdd4c94dfa52355f76cdb87"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","35ac88e7f01685e00af6919c7fd38e123c395ce77aa92d82076aceb94b18b245"],["scene-lab.html","cf5f9f57aaf47797f4859da5706512d61286ceb7cd83e7a445817b6fa8e449bd"],["style.css","6a5ac4c557547d93686cd2a205a5049c93f6369046169ae4b6e80b87d3e0a593"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
+const generation="a7c09991f7f75ebb031aab89d7062ac861964b5ce2c575a5efc3cc33c5afbed0";
+const assets=[["app.mjs","eb1a35445168bab7929d81dad71bae96a93c7537015b514e06f2302a76359d71"],["icon.svg","3c9c12a016e32c7b7ab1f9a5b907286341d6f07b8871690b337880f2c6d718d1"],["index.html","a640a0bb49733be97bea55f3424980a867f701657bdd4c94dfa52355f76cdb87"],["manifest.webmanifest","0f5485f1ac1997098086230653a3f9f67a03faf9b4f4dc13f1d5606f017d8c90"],["scene-lab.css","35ac88e7f01685e00af6919c7fd38e123c395ce77aa92d82076aceb94b18b245"],["scene-lab.html","cf5f9f57aaf47797f4859da5706512d61286ceb7cd83e7a445817b6fa8e449bd"],["style.css","6a5ac4c557547d93686cd2a205a5049c93f6369046169ae4b6e80b87d3e0a593"],["terrain-stream.html","a91459cab01db55c60ffdc059db2292faef6ffcc261ef2d866563b7f1576e4b7"]];
 
 const scope = new URL(self.registration.scope);
 const cacheName = 'prism-offline:' + encodeURIComponent(scope.href) + ':' + generation;
@@ -121,7 +121,7 @@ self.addEventListener('fetch', event => {
     key = entry;
   } else if (request.mode === 'navigate' && url.pathname === sceneLabEntry.pathname) {
     key = sceneLabEntry.href;
-  } else if (request.mode === 'navigate' && url.pathname === terrainEntry.pathname && (url.search === '' || url.search === '?offline=1')) {
+  } else if (request.mode === 'navigate' && url.pathname === terrainEntry.pathname && (url.search === '' || url.search === '?offline=1' || url.search === '?offline=1&qa=stream-endurance')) {
     key = terrainEntry.href;
   }
   if (request.mode === 'navigate' && url.pathname.endsWith('.html')) {
