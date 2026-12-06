@@ -804,6 +804,83 @@ const elevation = coast * 0.65 + detail * landWeight + hills * landWeight * 0.22
 return Math.max(-1, Math.min(1, elevation));
 }
 
+const uplandShore = .10;
+const uplandRadius = 2;
+const uplandEdge = FINE_CELLS + 1 + uplandRadius * 2;
+
+function smoothUpland(low, high, value) {
+const t = Math.max(0, Math.min(1, (value - low) / (high - low)));
+return t * t * (3 - 2 * t);
+}
+
+function createRidgedUplandSampler(seed, tx, tz) {
+const samples = new Float64Array(uplandEdge * uplandEdge).fill(NaN);
+const rowMinimum = new Float64Array(samples.length).fill(NaN);
+const minGx = tx * FINE_CELLS - uplandRadius, minGz = tz * FINE_CELLS - uplandRadius;
+
+function gridHeight(i, j) {
+const k = j * uplandEdge + i;
+if (Number.isNaN(samples[k]))
+samples[k] = worldTileHeightAt(seed, (minGx + i) / FINE_CELLS, (minGz + j) / FINE_CELLS);
+return samples[k];
+}
+
+function base(x, z) {
+const i = x * FINE_CELLS - minGx, j = z * FINE_CELLS - minGz;
+if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 ||
+i >= uplandEdge || j >= uplandEdge) return worldTileHeightAt(seed, x, z);
+return gridHeight(i, j);
+}
+
+function horizontalMinimum(i, row) {
+const key = row * uplandEdge + i;
+if (!Number.isNaN(rowMinimum[key])) return rowMinimum[key];
+let low = Infinity;
+for (let column = i - uplandRadius; column <= i + uplandRadius; column++) {
+low = Math.min(low, gridHeight(column, row));
+if (low <= uplandShore) break;
+}
+rowMinimum[key] = low;
+return low;
+}
+
+function certifiedMinimum(x, z, height) {
+const i = x * FINE_CELLS - minGx, j = z * FINE_CELLS - minGz;
+let low = height;
+if (Number.isInteger(i) && Number.isInteger(j) &&
+i >= uplandRadius && j >= uplandRadius &&
+i < uplandEdge - uplandRadius && j < uplandEdge - uplandRadius) {
+for (let row = j - uplandRadius; row <= j + uplandRadius; row++) {
+low = Math.min(low, horizontalMinimum(i, row));
+if (low <= uplandShore) break;
+}
+return low;
+}
+
+for (let dz = -uplandRadius; dz <= uplandRadius; dz++) {
+for (let dx = -uplandRadius; dx <= uplandRadius; dx++) {
+low = Math.min(low, base(x + dx / FINE_CELLS, z + dz / FINE_CELLS));
+if (low <= uplandShore) return low;
+}
+}
+return low;
+}
+
+return (sampleSeed, x, z) => {
+if (sampleSeed !== seed) throw new RangeError('Upland sampler seed mismatch');
+const height = base(x, z);
+if (height <= .24) return height;
+const localMin = certifiedMinimum(x, z, height);
+if (localMin <= uplandShore) return height;
+
+const band = tileNoise(seed ^ 0xa4cf9b37, x * .375 + z * .25, z * 1.5 - x * .625);
+const ridge = 1 - Math.abs(band);
+const shape = ridge * ridge * ridge - .38;
+const cover = smoothUpland(uplandShore, .26, localMin) * smoothUpland(.24, .46, height);
+return Math.min(1, height + .24 * shape * cover);
+};
+}
+
 function sampleWorldGridVertex(seed, gx, gz, { sampleHeight = worldTileHeightAt } = {}) {
 if (!Number.isInteger(gx) || !Number.isInteger(gz)) {
 throw new RangeError('gx and gz must be integers');
@@ -1302,7 +1379,7 @@ crossesShallowCoast: shallowCoastalSamples > 0 && shorelineCrossings > 0,
 });
 }
 
-return {FINE_CELLS,COARSE_CELLS,GLOBAL_X_CELLS,GLOBAL_Z_CELLS,SHARED_BORDER_GX,SEAM_MODEL,sampleGlobalGridVertex,createMixedLodTilePair,measureSeamContinuity,createMixedTerrainSeamRenderer,WORLD_TILE_SEAM_MODEL,worldTileHeightAt,sampleWorldGridVertex,checkerboardTileLod,createWorldTerrainTile,createCheckerboardTileWindow,measureTileWindowContinuity};
+return {FINE_CELLS,COARSE_CELLS,GLOBAL_X_CELLS,GLOBAL_Z_CELLS,SHARED_BORDER_GX,SEAM_MODEL,sampleGlobalGridVertex,createMixedLodTilePair,measureSeamContinuity,createMixedTerrainSeamRenderer,WORLD_TILE_SEAM_MODEL,worldTileHeightAt,createRidgedUplandSampler,sampleWorldGridVertex,checkerboardTileLod,createWorldTerrainTile,createCheckerboardTileWindow,measureTileWindowContinuity};
 };
 m[2]=()=>{
 
@@ -2880,6 +2957,36 @@ const hazeSurfaceOutput = `
       color = vec4(mix(result, fog, amount), 1.);
     `;
 
+const materialPeriod = 16;
+function terrainMaterialTileOrigin(x, z) {
+return [x & (materialPeriod - 1), z & (materialPeriod - 1)];
+}
+
+const materialBands = `
+in highp vec2 materialPosition;
+float filteredTerrainBand(vec2 direction) {
+  float phase = dot(materialPosition, direction) / ${materialPeriod}.;
+  float width = fwidth(phase);
+  return cos(6.28318530718 * fract(phase)) * (1. - smoothstep(.18, .48, width));
+}
+`;
+const materialSurface = `
+  // Each band has integer cycles across the wrapped domain. Derivatives
+  // are evaluated for every fragment, including the masked-out shore.
+  float stratum = filteredTerrainBand(vec2(29., 17.));
+  float mottling = filteredTerrainBand(vec2(9., -13.));
+  float fleck = filteredTerrainBand(vec2(137., -83.));
+  float steepness = smoothstep(.20, .66, 1. - abs(n.y));
+  float upland = smoothstep(.09, .24, elevation);
+  vec3 heath = mix(vec3(.25,.35,.18), vec3(.48,.49,.23), .5 + .34*mottling);
+  vec3 stone = mix(vec3(.35,.32,.30), vec3(.71,.62,.51),
+                   .5 + .28*stratum + .12*mottling + .08*fleck);
+  vec3 weathered = mix(heath, stone, steepness) * light;
+  result = mix(result, weathered, upland * mix(.52, .83, steepness));
+`;
+const stockSurfaceOutput =
+'color=vec4(mix(result,vec3(.51,.64,.69),clamp((depth-1.2)*.12,0.,.42)),1.);';
+
 function compactTerrainGrid(verts,cells,indices){
 const edge=cells+1;
 if((cells!==16&&cells!==32)||!(verts instanceof Float32Array)||verts.length!==4*edge*edge||
@@ -2896,12 +3003,19 @@ compact[2*i+1]=verts[4*i+3];
 return {compact,edge};
 }
 
-function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false) {
+function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false) {
 if(compactGrid&&!localCoordinates)throw new RangeError('Compact terrain requires local coordinates');
-let [vertex,fragment]=terrainControlShaders(haze ? hazeSurfaceOutput : undefined);
+if(weatheredMaterial&&!localCoordinates)throw new RangeError('Weathered material requires local coordinates');
+const surface = haze ? hazeSurfaceOutput : stockSurfaceOutput;
+let [vertex,fragment] = terrainControlShaders(weatheredMaterial ? materialSurface + surface : haze ? surface : undefined);
 if(compactGrid)vertex=vertex.replace('layout(location=0) in vec4 v;',
 'layout(location=0) in vec2 heightElevation; uniform highp int gridEdge;')
 .replace('void main(){','void main(){\n  highp int j=gl_VertexID/gridEdge;\n  highp int i=gl_VertexID-j*gridEdge;\n  float invCells=1./float(gridEdge-1);\n  vec4 v=vec4(float(i)*invCells,heightElevation.x,float(j)*invCells,heightElevation.y);');
+if(weatheredMaterial) {
+vertex = vertex.replace('void main(){', 'uniform vec2 materialTileOrigin; out highp vec2 materialPosition;\nvoid main(){')
+.replace('point=v.xyz;', 'materialPosition=v.xz+materialTileOrigin; point=v.xyz;');
+fragment = fragment.replace('void main(){', materialBands + 'void main(){');
+}
 if(!localCoordinates)return [vertex,fragment];
 return [
 vertex.replace('uniform vec3 eye;', 'uniform vec3 eye; uniform vec2 tileOffset;')
@@ -2957,11 +3071,11 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false }) {
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid);
+const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
 try {
@@ -2985,7 +3099,7 @@ gl.deleteProgram(program);
 throw e;
 }
 
-const u = Object.fromEntries(['eye','lookAt','aspect',...(localCoordinates?['tileOffset','ripplePhase']:[]),...(compactGrid?['gridEdge']:[])].map(k=>[k,gl.getUniformLocation(program,k)]));
+const u = Object.fromEntries(['eye','lookAt','aspect',...(localCoordinates?['tileOffset','ripplePhase']:[]),...(compactGrid?['gridEdge']:[]),...(weatheredMaterial?['materialTileOrigin']:[])].map(k=>[k,gl.getUniformLocation(program,k)]));
 let closed=false,bytes=0,uploads=0,released=0,indexUploads=0,sharedIndexBytes=0;
 const indexCache=[];
 let culledTiles=0,submittedTriangles=0;
@@ -3055,6 +3169,7 @@ slot.ownsIndex=false;
 slot.count=indices.length;
 if(prepared)slot.edge=prepared.edge;
 if(localCoordinates)slot.origin=vertexOrigin.slice();
+if(weatheredMaterial)slot.materialOrigin=terrainMaterialTileOrigin(id.x,id.z);
 if(cullTiles)slot.bounds=tileBounds(vertices);
 if(selectVariant)slot.variant=id.variant;
 slot.bytes=packed.byteLength + (slot.ownsIndex?indices.byteLength:0);
@@ -3102,6 +3217,7 @@ if(cullTiles&&isClipped(t.bounds,planes,clipEye,dx,dz)){culledTiles++;continue;}
 if(cullTiles)submittedTriangles+=t.count/3;
 if(anchor)gl.uniform2f(u.tileOffset,dx,dz);
 if(compactGrid)gl.uniform1i(u.gridEdge,t.edge);
+if(weatheredMaterial)gl.uniform2f(u.materialTileOrigin,t.materialOrigin[0],t.materialOrigin[1]);
 gl.bindVertexArray(t.vao);
 gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
@@ -3131,7 +3247,7 @@ sharedIndexBytes=0;
 }
 };
 }
-return {createTerrainUploadRecovery,compactTerrainGrid,terrainWindowShaders,createTerrainWindowRenderer};
+return {createTerrainUploadRecovery,terrainMaterialTileOrigin,compactTerrainGrid,terrainWindowShaders,createTerrainWindowRenderer};
 };
 m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
@@ -7159,11 +7275,12 @@ const scenes = Object.freeze([
 ['trail', 'Terrain trail', 'A grounded route through the coastal settlement.'],
 ['stream', 'Streaming terrain', 'Move between nine resident terrain tiles.'],
 ['stream-haze', 'Hazy streaming terrain', 'Explore distance haze over terrain that adapts as you move.'],
+['stream-ridges', 'Weathered ridgelands', 'Explore a large-world ridge-and-valley study with filtered upland materials.'],
 ].map(Object.freeze));
 
 const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
-const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze';
+const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges';
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7218,8 +7335,9 @@ return readScenePreset(params);
 function sceneViewerUrl(params, location) {
 const { scene, detail, sky, seed, light, river, inspect } = readScenePreset(params);
 const dest = new URL(isStreamingScene(scene) ? './terrain-stream.html' : './index.html', location);
-if (!isStreamingScene(scene) || scene === 'stream-haze') dest.searchParams.set('offline', '1');
+if (!isStreamingScene(scene) || scene === 'stream-haze' || scene === 'stream-ridges') dest.searchParams.set('offline', '1');
 if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
+if (scene === 'stream-ridges') dest.hash = 'large-world+compact+ridges+material';
 if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -9588,7 +9706,7 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 return {addSettlementControl};
 };
 m[41]=()=>{
-const {createWorldTerrainTile}=load(1);
+const {createRidgedUplandSampler, createWorldTerrainTile}=load(1);
 const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
 const {createTerrainStreamView, createTerrainLodFocus}=load(33);
 
@@ -9605,6 +9723,9 @@ const terrainMode = new Map([
 ['#haze', {adaptive:false,haze:true}],
 ['#large-world', {adaptive:true,haze:true,large:true}],
 ['#large-world+compact', {adaptive:true,haze:true,large:true,compact:true}],
+['#large-world+compact+material', {adaptive:true,haze:true,large:true,compact:true,material:true}],
+['#large-world+compact+ridges', {adaptive:true,haze:true,large:true,compact:true,ridges:true}],
+['#large-world+compact+ridges+material', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
 const largeWorld = terrainMode?.large === true;
@@ -9710,10 +9831,15 @@ setStatus(e instanceof Error ? e.message : String(e));
 function start() {
 try {
 renderer = createTerrainWindowRenderer(canvas, {
-buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, {localCoordinates:largeWorld,...(variant?{lod:variant}:{})}),
+buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, {
+localCoordinates: largeWorld,
+lod: variant,
+sampleHeight: terrainMode?.ridges ? createRidgedUplandSampler(seed, x, z) : undefined,
+}),
 localCoordinates: largeWorld,
 cullTiles: largeWorld,
 compactGrid: compactWorld,
+weatheredMaterial: terrainMode?.material === true,
 shareIndices: true,
 haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
