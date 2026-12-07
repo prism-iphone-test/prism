@@ -3009,6 +3009,12 @@ const materialSurface = `
   vec3 weathered = mix(heath, stone, steepness) * light;
   result = mix(result, weathered, upland * mix(.52, .83, steepness));
 `;
+const alpineSurface = `
+  float snowline = .63 + .025 * mottling;
+  float cover = smoothstep(snowline, snowline + .18, elevation);
+  vec3 snow = mix(vec3(.73,.80,.85),vec3(.84,.90,.93), .5 + .5 * mottling) * light;
+  result = mix(result, snow, cover * (.69 + .07 * stratum));
+`;
 const shallowWaterSurface = `
   float bedDepth = -elevation;
   if (bedDepth > .009 && bedDepth < .26) {
@@ -3042,7 +3048,7 @@ compact[2*i+1]=verts[4*i+3];
 return includeBounds ? {compact,edge,bounds:{lo:[0,lowY,0],hi:[1,highY,1]}} : {compact,edge};
 }
 
-function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false, atmosphericDepth = false, shallowWater = false, waterHorizonFade = false, inclinedStrata = false) {
+function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false, atmosphericDepth = false, shallowWater = false, waterHorizonFade = false, inclinedStrata = false, alpine = false) {
 if(compactGrid&&!localCoordinates)throw new RangeError('Compact terrain requires local coordinates');
 if(weatheredMaterial&&!localCoordinates)throw new RangeError('Weathered material requires local coordinates');
 if(atmosphericDepth&&(!weatheredMaterial||!haze))throw new RangeError('Atmospheric depth requires weathered terrain with haze');
@@ -3054,6 +3060,7 @@ const waterFade=waterHorizonFade ? `
     float wet=1.-smoothstep(-.08,-.03,elevation);
     color.rgb=mix(color.rgb,vec3(.37,.54,.62),edgeFog*wet);
   ` : '';
+if(alpine&&!weatheredMaterial)throw new RangeError('Alpine material requires weathered terrain');
 if(inclinedStrata&&!weatheredMaterial)throw new RangeError('Inclined rock strata require weathered material');
 const strataSurface=inclinedStrata ? materialSurface.replace(
 'float stratum = filteredTerrainBand(vec2(29., 17.));\n  float mottling = filteredTerrainBand(vec2(9., -13.));',
@@ -3064,7 +3071,7 @@ const strataSurface=inclinedStrata ? materialSurface.replace(
   float stratum = filteredHeightStratum(rawMottle)
                  * mix(.32,.84,smoothstep(-.45,.5,mottling));`,
 ) : materialSurface;
-const colorOutput = (weatheredMaterial ? strataSurface : '') + (shallowWater ? shallowWaterSurface : '') + surface + waterFade;
+const colorOutput = (weatheredMaterial ? strataSurface : '') + (alpine ? alpineSurface : '') + (shallowWater ? shallowWaterSurface : '') + surface + waterFade;
 let [vertex,fragment] = terrainControlShaders(weatheredMaterial || shallowWater || haze ? colorOutput : undefined);
 if(compactGrid)vertex=vertex.replace('layout(location=0) in vec4 v;',
 'layout(location=0) in vec2 heightElevation; uniform highp int gridEdge;')
@@ -3138,12 +3145,12 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false, alpine=false }) {
 if (streamedForest && !localCoordinates) throw new RangeError('Streamed forest requires local coordinates');
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial,atmosphericDepth,shallowWater,waterHorizonFade,inclinedStrata);
+const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial,atmosphericDepth,shallowWater,waterHorizonFade,inclinedStrata,alpine);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
 try {
@@ -7680,11 +7687,12 @@ const scenes = Object.freeze([
 ['stream-ridges', 'Weathered ridgelands', 'Explore a large-world ridge-and-valley study with filtered upland materials.'],
 ['stream-wooded', 'Wooded ridgelands', 'Explore sparse upland groves on weathered ridges with atmospheric depth.'],
 ['stream-ridges-coast', 'Ridges to coast', 'Follow the wooded ridges down to layered cliffs, shallow inlets, and a softened water horizon.'],
+['stream-alpine', 'Alpine snowline', 'Explore high ridges where snow follows the elevation above the green valleys.'],
 ].map(Object.freeze));
 
 const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
-const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded' || scene === 'stream-ridges-coast';
+const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded' || scene === 'stream-ridges-coast' || scene === 'stream-alpine';
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7744,6 +7752,7 @@ if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
 if (scene === 'stream-ridges') dest.hash = 'large-world+compact+ridges+material';
 if (scene === 'stream-wooded') dest.hash = 'large-world+compact+ridges+material+air+forest';
 if (scene === 'stream-ridges-coast') dest.hash = 'large-world+compact+ridges+material+air+forest+strata+shallows+horizon';
+if (scene === 'stream-alpine') dest.hash = 'large-world+compact+ridges+material+alpine';
 if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -10455,6 +10464,7 @@ const terrainMode = new Map([
 ['#large-world+compact+ridges+material+air', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true}],
 ['#large-world+compact+ridges+material+air+forest', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true}],
 ['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true}],
+['#large-world+compact+ridges+material+alpine', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,alpine:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
 const largeWorld = terrainMode?.large === true;
@@ -10624,6 +10634,7 @@ atmosphericDepth: terrainMode?.air === true,
 shallowWater: terrainMode?.shallows === true,
 waterHorizonFade: terrainMode?.waterHorizonFade === true,
 inclinedStrata: terrainMode?.strata === true,
+alpine: terrainMode?.alpine === true,
 streamedForest: terrainMode?.forest ? {seed,origin:[originX,originZ]} : null,
 shareIndices: true,
 haze: terrainMode?.haze === true,
