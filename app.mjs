@@ -363,7 +363,7 @@ return {CLOUD_SKY_MODEL,CLOUD_SKY_PRESETS,getCloudSkyPreset,normalizeCloudPhase,
 };
 m[1]=()=>{
 
-const {heightAt, terrainY}=load(47);
+const {heightAt, terrainY}=load(48);
 const {controlShaders}=load(15);
 
 const FINE_CELLS = 32;
@@ -2420,10 +2420,10 @@ return {createTerrainTrailRenderer};
 };
 m[5]=()=>{
 
-const {heightAt}=load(47);
+const {heightAt}=load(48);
 const {createTerrainMesh}=load(8);
 const {createSettlement}=load(13);
-const {createVegetationGroundSampler}=load(39);
+const {createVegetationGroundSampler}=load(40);
 
 const MAX_TRAIL_SEGMENTS = 32;
 const TRAIL_HALF_WIDTH = 0.010;
@@ -2931,11 +2931,11 @@ return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAI
 m[6]=()=>{
 const {duskAirGLSL}=load(31);
 const {getDaylightPreset}=load(21);
-const {createTerrainResidency}=load(37);
+const {createTerrainResidency}=load(38);
 const {terrainControlShaders}=load(15);
 const {createStreamedForest}=load(32);
 
-const {terrainMoistureCorners}=load(35);
+const {terrainMoistureCorners}=load(36);
 
 class TerrainAllocationError extends Error {}
 
@@ -3194,6 +3194,7 @@ return value < -1e-4*(1+magnitude);
 
 function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false, alpine=false, streamDusk=false, moistureBiome=false, biomeSeed=2026 }) {
 if (streamedForest?.biomeAware && (!moistureBiome || streamedForest.seed !== biomeSeed)) throw new RangeError("Forest needs the matching moisture field");
+if (streamedForest?.wind && !streamedForest?.biomeAware) throw new RangeError('Streamed grove wind requires the moisture biome forest');
 if (streamedForest && !localCoordinates) throw new RangeError('Streamed forest requires local coordinates');
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
@@ -3226,7 +3227,7 @@ throw e;
 
 let forest;
 try {
-if (streamedForest) forest=createStreamedForest(gl,streamedForest.seed,streamedForest.origin,dusk,atmosphericDepth,streamedForest.biomeAware===true);
+if (streamedForest) forest=createStreamedForest(gl,streamedForest.seed,streamedForest.origin,dusk,atmosphericDepth,streamedForest.biomeAware===true,streamedForest.wind===true);
 } catch (error) {
 if (!gl.isContextLost()) gl.deleteProgram(program);
 throw error;
@@ -3330,7 +3331,7 @@ const work=pool.step(budget);
 if(forest&&work.changed)forest.publish(pool.visible());
 return work;
 },
-draw(eye,lookAt) {
+draw(eye,lookAt,windPhase=0) {
 if (closed || gl.isContextLost()) return false;
 const visible = pool.visible();
 if (!visible.length) return false;
@@ -3365,7 +3366,7 @@ if(weatheredMaterial)gl.uniform2f(u.materialTileOrigin,t.materialOrigin[0],t.mat
 gl.bindVertexArray(t.vao);
 gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
-forest?.draw(anchor,e,t,aspect);
+forest?.draw(anchor,e,t,aspect,windPhase);
 gl.bindVertexArray(null);
 return !gl.isContextLost() && gl.getError()===gl.NO_ERROR;
 },
@@ -3400,7 +3401,7 @@ m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
 const {createRenderer}=load(15);
 const {createSettlement}=load(13);
-const {addSettlementControl}=load(45);
+const {addSettlementControl}=load(46);
 const {seedFromSearch}=load(29);
 
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),quality=document.querySelector('#quality'),settlementButton=document.querySelector('#settlement');
@@ -3413,7 +3414,7 @@ const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
 const compactGeometryOption=params.getAll('compactGeometry');
 const compactGeometry=composedWorld&&compactGeometryOption.length===1&&compactGeometryOption[0]==='1';
-const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(34)):null;
+const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(35)):null;
 let terrainInspector;
 const profilingMode=params.get('profile');
 const profilerModule=composedWorld&&(profilingMode==='1'||profilingMode==='endurance')?await Promise.resolve(load(18)):null;
@@ -3502,8 +3503,8 @@ const trailRendererModule=trailMode?await Promise.resolve(load(4)):null;
 const roofModule=roofMode?await Promise.resolve(load(3)):null;
 const instanceModule=instances?await Promise.resolve(load(24)):null;
 const shadowModule=shadowMode?await Promise.resolve(load(2)):null;
-const vegetationModule=vegetation?await Promise.resolve(load(41)):null;
-const waterModule=waterMode?await Promise.resolve(load(43)):null;
+const vegetationModule=vegetation?await Promise.resolve(load(42)):null;
+const waterModule=waterMode?await Promise.resolve(load(44)):null;
 const riverMode=(composedWorld||waterMode)&&params.get('river')==='1';
 const riverModule=riverMode?await Promise.resolve(load(28)):null;
 const contactMode=composedWorld&&params.get('contact')==='1';
@@ -4047,7 +4048,7 @@ setup();
 return {};
 };
 m[8]=()=>{
-const {heightAt, terrainY}=load(47);
+const {heightAt, terrainY}=load(48);
 
 function createTerrainMesh(seed, cells) {
 if (!Number.isInteger(cells) || cells < 2 || cells > 128) throw new RangeError('cells must be 2–128');
@@ -4326,7 +4327,7 @@ height:height+inset, rotationY:t.rotationY, palette:t.palette,
 return {roofDetails};
 };
 m[13]=()=>{
-const {heightAt, terrainY}=load(47);
+const {heightAt, terrainY}=load(48);
 
 const SETTLEMENT_GENERATOR_VERSION = 'coastal-settlement-v1';
 const PROP_LIMIT = 249;
@@ -5941,7 +5942,7 @@ return {createCoastalWorkloadProbe};
 };
 m[20]=()=>{
 
-const {heightAt}=load(47);
+const {heightAt}=load(48);
 
 const CONTACT_MASK_SIZE = 256;
 const CONTACT_SOFT_EDGE = 0.016;
@@ -7261,8 +7262,8 @@ return {OCEAN_HORIZON_UNIFORM_NAMES,SHARED_OCEAN_HORIZON_GLSL,injectOceanPerimet
 };
 m[28]=()=>{
 
-const {heightAt}=load(47);
-const {createVegetationGroundSampler}=load(39);
+const {heightAt}=load(48);
+const {createVegetationGroundSampler}=load(40);
 
 const MAX_RIVER_SEGMENTS = 32;
 const RIVER_GRID_CELLS = 96;
@@ -7748,11 +7749,12 @@ const scenes = Object.freeze([
 ['stream-alpine', 'Alpine snowline', 'Explore high ridges where snow follows the elevation above the green valleys.'],
 ['stream-wooded-dusk', 'Wooded ridgelands at dusk', 'See warm light on the ridges and cool shadows across the forest and inlets.'],
 ['stream-biomes', 'Dry ridges and wet groves', 'Follow slopes from dry ground to greener pockets where more trees take root.'],
+['stream-windy-groves', 'Windy groves', 'Watch the crowns sway across the ridges. Respects your reduced-motion setting.'],
 ].map(Object.freeze));
 
 const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
-const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded' || scene === 'stream-ridges-coast' || scene === 'stream-alpine' || scene === 'stream-wooded-dusk' || scene === 'stream-biomes';
+const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded' || scene === 'stream-ridges-coast' || scene === 'stream-alpine' || scene === 'stream-wooded-dusk' || scene === 'stream-biomes' || scene === 'stream-windy-groves';
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7815,6 +7817,7 @@ if (scene === 'stream-ridges-coast') dest.hash = 'large-world+compact+ridges+mat
 if (scene === 'stream-alpine') dest.hash = 'large-world+compact+ridges+material+alpine';
 if (scene === 'stream-wooded-dusk') dest.hash = 'large-world+compact+ridges+material+air+forest+dusk';
 if (scene === 'stream-biomes') dest.hash = 'large-world+compact+ridges+material+air+forest+biomes';
+if (scene === 'stream-windy-groves') dest.hash = 'large-world+compact+ridges+material+air+forest+biomes+wind';
 if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -7851,7 +7854,7 @@ return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isShowcaseScene,
 };
 m[30]=()=>{
 
-const {terrainY}=load(47);
+const {terrainY}=load(48);
 
 const FACADE_ATTR_SCALE = 8192;
 
@@ -8256,10 +8259,11 @@ m[32]=()=>{
 const {duskAirGLSL}=load(31);
 const {terrainControlShaders}=load(15);
 const {worldTileHeightAt}=load(1);
-const {sampleIndexedVegetationFootprint}=load(39);
-const {VEGETATION_TEMPLATES}=load(42);
+const {sampleIndexedVegetationFootprint}=load(40);
+const {VEGETATION_TEMPLATES}=load(43);
 
-const {selectBiomeGrove}=load(35);
+const {selectBiomeGrove}=load(36);
+const {groveWindVertexGLSL}=load(33);
 
 const treesPerTile = 6;
 const stride = 8;
@@ -8335,7 +8339,10 @@ void main(){
   color=vec4(mix(albedo*light,vec3(.37,.54,.62),fog),1.);
 }`;
 
-function createStreamedForest(gl, seed, origin, dusk = null, atmosphericDepth = false, biomeAware = false) {
+function createStreamedForest(gl, seed, origin, dusk = null, atmosphericDepth = false, biomeAware = false, wind = false) {
+const forestVertex = wind ? vertex
+.replace('uniform bool trunk;', 'uniform bool trunk;\n' + groveWindVertexGLSL)
+.replace('if(trunk&&templateVertex.y<0.)v.y=root.w;', 'if(trunk&&templateVertex.y<0.)v.y=root.w;\n  v.xyz+=applyGroveWind(templateVertex,root,shape,fade,trunk);') : vertex;
 let forestFragment = dusk ? fragment
 .replace('uniform bool trunk;', 'uniform bool trunk;\nuniform vec3 streamSun,streamSunColor,streamAmbient,streamFog;')
 .replace('float light=.55+.45*max(0.,dot(n,normalize(vec3(-.55,1.,.35))));',
@@ -8373,7 +8380,7 @@ gl.bufferData(target,data,typeof data==='number'?gl.DYNAMIC_DRAW:gl.STATIC_DRAW)
 return buffer;
 }
 try{
-for(const [kind,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,forestFragment]]){
+for(const [kind,source] of [[gl.VERTEX_SHADER,forestVertex],[gl.FRAGMENT_SHADER,forestFragment]]){
 const shader=gl.createShader(kind);
 if(!shader)throw new Error('Could not allocate streamed forest shader');
 try{
@@ -8407,7 +8414,7 @@ bytes+=mesh.vertices.byteLength+mesh.indices.byteLength;
 gl.bindVertexArray(null);
 gl.bindBuffer(gl.ARRAY_BUFFER,null);
 if(gl.getError()!==gl.NO_ERROR)throw new Error('Streamed forest setup failed');
-const u=Object.fromEntries(['eye','lookAt','aspect','forestAnchor','trunk',...(dusk?['streamSun','streamSunColor','streamAmbient','streamFog']:[])].map(name=>[name,gl.getUniformLocation(program,name)]));
+const u=Object.fromEntries(['eye','lookAt','aspect','forestAnchor','trunk',...(wind?['windPhase']:[]),...(dusk?['streamSun','streamSunColor','streamAmbient','streamFog']:[])].map(name=>[name,gl.getUniformLocation(program,name)]));
 return {
 prepare(tile){
 const grove=buildStreamedGrove(seed,tile);
@@ -8435,7 +8442,7 @@ failed=gl.getError()!==gl.NO_ERROR;
 if(!failed){count=end/stride;uploads++;}
 }
 },
-draw(anchor,eye,target,aspect){
+draw(anchor,eye,target,aspect,windPhase=0){
 if(!count||disposed||gl.isContextLost())return;
 gl.useProgram(program);
 if(dusk){
@@ -8444,6 +8451,7 @@ gl.uniform3fv(u.streamSunColor,dusk.sunColor);
 gl.uniform3fv(u.streamAmbient,dusk.ambientColor);
 gl.uniform3fv(u.streamFog,dusk.fogColor);
 }
+if(wind)gl.uniform1f(u.windPhase,windPhase);
 gl.uniform3fv(u.eye,eye);
 gl.uniform3fv(u.lookAt,target);
 gl.uniform1f(u.aspect,aspect);
@@ -8466,6 +8474,90 @@ throw error;
 return {STREAMED_TREE_LIMIT,STREAMED_TREE_FADE_END,buildStreamedGrove,createStreamedForest};
 };
 m[33]=()=>{
+const GROVE_WIND_PERIOD = 4 * Math.PI;
+const GROVE_WIND_SPEED = 1.65;
+
+const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+
+function createGroveWindClock() {
+let phase = 0;
+let lastMs = null;
+return {
+step(timestamp, active) {
+if (!active) {
+lastMs = null;
+phase = 0;
+return 0;
+}
+if (lastMs !== null && Number.isFinite(timestamp)) {
+const dt = clamp(timestamp - lastMs, 0, 100) / 1000;
+phase = (phase + dt * GROVE_WIND_SPEED) % GROVE_WIND_PERIOD;
+}
+if (Number.isFinite(timestamp)) lastMs = timestamp;
+return phase;
+},
+pause() {
+lastMs = null;
+},
+phase: () => phase,
+};
+}
+
+function evaluateGroveWind({
+rootX,
+rootZ,
+yawCos,
+yawSin,
+localX,
+localY,
+localZ,
+radius,
+height,
+fade,
+isTrunk,
+phase,
+}) {
+if (isTrunk || fade <= 0 || localY <= 0.30) return [0, 0, 0];
+const h = clamp((localY - 0.30) / 0.70, 0, 1);
+const bendWeight = h * h;
+const treePhase = 1.7 * yawCos + 2.3 * yawSin + 0.65 * Math.sin(rootX * 1.9 + rootZ * 2.3);
+const worldWave = rootX * 1.75 + rootZ * 1.12;
+const gust = 0.72 + 0.28 * Math.sin(0.5 * phase - worldWave * 0.42 + treePhase * 0.5);
+const primary = Math.sin(phase - worldWave + treePhase) * gust;
+const cross = 0.28 * Math.sin(phase + 1.15 - worldWave * 0.7 + treePhase * 1.3);
+const bendAmp = 0.14 * height * fade * bendWeight;
+let dx = bendAmp * (0.84 * primary - 0.54 * cross);
+let dz = bendAmp * (0.54 * primary + 0.84 * cross);
+const edge = Math.hypot(localX, localZ);
+const flutter = Math.sin(2.0 * phase + treePhase * 2.0 + localX * 3.1 + localZ * 2.7);
+const flutterAmp = 0.032 * radius * fade * edge * h;
+dx += flutterAmp * (-0.54 * flutter);
+dz += flutterAmp * (0.84 * flutter);
+const dy = -0.35 * (dx * dx + dz * dz) / Math.max(height * fade, 0.05);
+return [dx, dy, dz];
+}
+
+const groveWindVertexGLSL = `uniform float windPhase;
+vec3 applyGroveWind(vec3 tv,vec4 rt,vec4 sh,float fd,bool isTrunk){
+  if(isTrunk||fd<=0.||tv.y<=.30)return vec3(0.);
+  float h=clamp((tv.y-.30)/.70,0.,1.);
+  float bendWeight=h*h;
+  float treePhase=1.7*sh.z+2.3*sh.w+.65*sin(rt.x*1.9+rt.z*2.3);
+  float worldWave=rt.x*1.75+rt.z*1.12;
+  float gust=.72+.28*sin(.5*windPhase-worldWave*.42+treePhase*.5);
+  float primary=sin(windPhase-worldWave+treePhase)*gust;
+  float cross=.28*sin(windPhase+1.15-worldWave*.7+treePhase*1.3);
+  float bendAmp=.14*sh.y*fd*bendWeight;
+  vec2 sway=bendAmp*vec2(.84*primary-.54*cross,.54*primary+.84*cross);
+  float edge=length(tv.xz);
+  float flutter=sin(2.*windPhase+treePhase*2.+tv.x*3.1+tv.z*2.7);
+  sway+=(.032*sh.x*fd*edge*h)*vec2(-.54*flutter,.84*flutter);
+  float dy=-.35*dot(sway,sway)/max(sh.y*fd,.05);
+  return vec3(sway.x,dy,sway.y);
+}`;
+return {GROVE_WIND_PERIOD,GROVE_WIND_SPEED,createGroveWindClock,evaluateGroveWind,groveWindVertexGLSL};
+};
+m[34]=()=>{
 const STREAM_ENDURANCE_PLAN=Object.freeze({
 id:'PRISM-QA-STREAM-V1',warmupMs:10000,measureMs:300000,windowMs:30000,
 minIntervals:120,maxIntervals:65536,maxLegs:4096,
@@ -8564,8 +8656,8 @@ report:()=>report,
 }
 return {STREAM_ENDURANCE_PLAN,selectStreamingEndurance,createStreamingEnduranceDriver};
 };
-m[34]=()=>{
-const {coastalViewRay,createTerrainPicker}=load(36);
+m[35]=()=>{
+const {coastalViewRay,createTerrainPicker}=load(37);
 
 function makeTerrainTapTracker(slop=7){
 const active=new Map();
@@ -8642,7 +8734,7 @@ return { reset(){lastTerrain=undefined;pick=undefined;taps.reset();if(armed)labe
 }
 return {makeTerrainTapTracker,attachTerrainInspector};
 };
-m[35]=()=>{
+m[36]=()=>{
 function terrainMoistureCorners(seed, x, z) {
 const cellX = Math.floor(x / 2), cellZ = Math.floor(z / 2);
 function corner(cx, cz) {
@@ -8683,7 +8775,7 @@ return Float32Array.from(selected);
 }
 return {terrainMoistureCorners,wetnessAtRoot,selectBiomeGrove};
 };
-m[36]=()=>{
+m[37]=()=>{
 const eps=1e-10;
 const finite3=v=>v?.length===3&&Number.isFinite(v[0])&&Number.isFinite(v[1])&&Number.isFinite(v[2]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -8748,7 +8840,7 @@ return hit;
 }
 return {coastalViewRay,createTerrainPicker};
 };
-m[37]=()=>{
+m[38]=()=>{
 function createTerrainResidency({ createTile, retireTile, selectVariant = null }) {
 if (typeof createTile !== 'function' || typeof retireTile !== 'function')
 throw new TypeError('Tile lifecycle callbacks are required');
@@ -8833,7 +8925,7 @@ sweep();
 }
 return {createTerrainResidency};
 };
-m[38]=()=>{
+m[39]=()=>{
 
 const TERRAIN_STREAM_VIEW_MODEL = Object.freeze({
 kind: 'continuous-resident-window-terrain-view',
@@ -9032,9 +9124,9 @@ return `${clamp(focus[0], x - 1, x + 1)},${clamp(focus[1], z - 1, z + 1)}`;
 }
 return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView,createTerrainLodFocus};
 };
-m[39]=()=>{
-const {VEGETATION_STRIDE}=load(40);
-const {VEGETATION_TEMPLATES}=load(42);
+m[40]=()=>{
+const {VEGETATION_STRIDE}=load(41);
+const {VEGETATION_TEMPLATES}=load(43);
 
 const CLEARANCE = 1e-6; // Float32 transform/readback tolerance in scene units.
 const cross = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
@@ -9159,8 +9251,8 @@ return { records, groups: packet.groups };
 }
 return {sampleIndexedVegetationFootprint,createVegetationGroundSampler,groundVegetationPacket};
 };
-m[40]=()=>{
-const {heightAt, terrainY}=load(47);
+m[41]=()=>{
+const {heightAt, terrainY}=load(48);
 
 const VEGETATION_LIMIT = 256;
 const VEGETATION_STRIDE = 9;
@@ -9222,7 +9314,7 @@ return { records, groups: groups.filter(group => group.count > 0) };
 }
 return {VEGETATION_LIMIT,VEGETATION_STRIDE,createVegetationLayout,createVegetationPacket};
 };
-m[41]=()=>{
+m[42]=()=>{
 const {createRenderer}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -9231,10 +9323,10 @@ getAtmospherePreset,}=load(16);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
 getDaylightPreset,}=load(21);
-const {VEGETATION_STRIDE}=load(40);
-const {VEGETATION_TEMPLATES}=load(42);
-const {groundVegetationPacket}=load(39);
-const {createVegetationPacket}=load(40);
+const {VEGETATION_STRIDE}=load(41);
+const {VEGETATION_TEMPLATES}=load(43);
+const {groundVegetationPacket}=load(40);
+const {createVegetationPacket}=load(41);
 
 const VEGETATION_WIND_MODEL = Object.freeze({
 kind: 'height-weighted-vertex-sway',
@@ -9628,7 +9720,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {groundVegetationPacket,createVegetationPacket,VEGETATION_WIND_MODEL,normalizeVegetationWind,createVegetationRenderer};
 };
-m[42]=()=>{
+m[43]=()=>{
 function radial(sides, rings, phase = 0) {
 const values = [], indices = [];
 const rows = rings.map(([y, radius], ring) => {
@@ -9659,7 +9751,7 @@ broadleaf: radial(8, [[0.26, 0], [0.50, 0.95], [0.72, 1], [0.92, 0.57], [1, 0]],
 });
 return {VEGETATION_TEMPLATES};
 };
-m[43]=()=>{
+m[44]=()=>{
 const {controlShaders}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -10330,7 +10422,7 @@ dispose,
 }
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
-m[44]=()=>{
+m[45]=()=>{
 const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(29);
 
 const form = document.getElementById('preset');
@@ -10530,8 +10622,8 @@ checkUpdate.disabled = false;
 }
 return {};
 };
-m[45]=()=>{
-const {terrainY}=load(47);
+m[46]=()=>{
+const {terrainY}=load(48);
 
 function addSettlementControl(terrain, props) {
 const vertices = [...terrain.vertices], indices = [...terrain.indices];
@@ -10576,11 +10668,12 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 }
 return {addSettlementControl};
 };
-m[46]=()=>{
-const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(33);
+m[47]=()=>{
+const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(34);
 const {createRidgedUplandSampler, createWorldTerrainTile}=load(1);
 const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
-const {createTerrainStreamView, createTerrainLodFocus}=load(38);
+const {createTerrainStreamView, createTerrainLodFocus}=load(39);
+const {createGroveWindClock}=load(33);
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -10608,8 +10701,10 @@ const terrainMode = new Map([
 ['#large-world+compact+ridges+material+alpine', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,alpine:true}],
 ['#large-world+compact+ridges+material+air+forest+dusk', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,dusk:true}],
 ['#large-world+compact+ridges+material+air+forest+biomes', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true}],
+['#large-world+compact+ridges+material+air+forest+biomes+wind', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true,wind:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
+const groveWind = terrainMode?.wind === true ? createGroveWindClock() : null;
 const largeWorld = terrainMode?.large === true;
 const compactWorld = terrainMode?.compact === true;
 const [originX,originZ] = largeWorld ? [16777216,-16777216] : [0,0];
@@ -10636,6 +10731,7 @@ endurance.abort(reason);
 showEndurance(endurance.report());
 }
 
+let windPageSuspended = false;
 let renderer, pending = 0, lost = false, frames = 0, maxResident = 0, maxFrameUploads = 0;
 
 function setStatus(text) {
@@ -10643,16 +10739,17 @@ if (status.textContent !== text) status.textContent = text;
 }
 
 function requestFrame() {
-if (!pending && !lost && renderer && !uploadRecovery.stopped() && document.visibilityState === 'visible') {
+if (!pending && !lost && !windPageSuspended && renderer && !uploadRecovery.stopped() && document.visibilityState === 'visible') {
 pending = requestAnimationFrame(frame);
 }
 }
 
 function frame(timestamp) {
 pending = 0;
-if (!renderer || lost) return;
+if (!renderer || lost || windPageSuspended) return;
 if (document.visibilityState !== 'visible') {
 abortEndurance('hidden');
+groveWind?.pause();
 streamView.onVisibilityHidden();
 return;
 }
@@ -10666,24 +10763,29 @@ if (!work) return;
 if (work.pending === 0) uploadRecovery.reset();
 if (work.built > maxFrameUploads) maxFrameUploads = work.built;
 
+const now = typeof timestamp === 'number' ? timestamp : performance.now();
+const reduced = Boolean(reducedQuery.matches);
+const visible = document.visibilityState === 'visible';
 const worldCenter = renderer.activeCenter();
 const committed = worldCenter && [worldCenter[0]-originX,worldCenter[1]-originZ];
 const state = streamView.step({
-timestamp: typeof timestamp === 'number' ? timestamp : performance.now(),
+timestamp: now,
 committedCenter: committed,
 pending: work.pending,
-reducedMotion: Boolean(reducedQuery.matches),
-visible: document.visibilityState === 'visible',
+reducedMotion: reduced,
+visible,
 });
 
 const requested = state.requestCenter ? requestTerrain(state.requestCenter, state.view) : false;
+const windActive = Boolean(groveWind && !reduced && visible);
+const windPhase = groveWind ? groveWind.step(now, windActive) : 0;
 
 if (state.ready && state.view) {
 if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 const [vx, vz] = state.view;
 const target = [originX + vx + .5, .09, originZ + vz + .5];
 const eye = [target[0] + .61, 1.14, target[2] + .73];
-if (!renderer.draw(eye, target)) {
+if (!renderer.draw(eye, target, windPhase)) {
 if(enduranceActive){endurance.step({...lastEnduranceFrame,ok:false});showEndurance(endurance.report());}
 setStatus('Terrain frame did not complete.');return;
 }
@@ -10691,6 +10793,7 @@ canvas.dataset.frames = String(++frames);
 canvas.dataset.tile = state.activeCenter.join(',');
 canvas.dataset.target = state.target.join(',');
 canvas.dataset.viewPos = `${vx.toFixed(3)},${vz.toFixed(3)}`;
+if (groveWind) canvas.dataset.windPhase = windPhase.toFixed(4);
 }
 
 const stats = renderer.stats();
@@ -10749,7 +10852,7 @@ measurement.reducedMotion||measurement.center.some(v=>v!==0);
 endurance.step({...lastEnduranceFrame,ok:false});
 showEndurance(endurance.report());
 }
-if (state.needsFrame || (adaptiveLod && requested) || keepMeasuring) requestFrame();
+if (state.needsFrame || (adaptiveLod && requested) || keepMeasuring || (windActive && state.ready)) requestFrame();
 } catch (e) {
 if(enduranceActive){endurance.step({...lastEnduranceFrame,ok:false});showEndurance(endurance.report());}
 if (!lost && document.visibilityState === 'visible' && uploadRecovery.canRetry(e)) {
@@ -10781,7 +10884,7 @@ shallowWater: terrainMode?.shallows === true,
 waterHorizonFade: terrainMode?.waterHorizonFade === true,
 inclinedStrata: terrainMode?.strata === true,
 alpine: terrainMode?.alpine === true,
-streamedForest: terrainMode?.forest ? {seed,origin:[originX,originZ],biomeAware:terrainMode.biomes===true} : null,
+streamedForest: terrainMode?.forest ? {seed,origin:[originX,originZ],biomeAware:terrainMode.biomes===true,wind:terrainMode.wind===true} : null,
 shareIndices: true,
 haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
@@ -10799,7 +10902,7 @@ abortEndurance('external-input');
 moveBy(...directions[name]);
 }
 function moveBy(dx,dz) {
-if (!renderer || lost) return;
+if (!renderer || lost || windPageSuspended) return;
 const { requestCenter } = streamView.move(dx, dz);
 if (requestTerrain(requestCenter)) uploadRecovery.reset();
 requestFrame();
@@ -10822,6 +10925,7 @@ for (const ev of ['pointercancel', 'lostpointercapture']) canvas.addEventListene
 document.addEventListener('visibilitychange', () => {
 if (document.visibilityState !== 'visible') {
 abortEndurance('hidden');
+groveWind?.pause();
 cancelAnimationFrame(pending); pending = 0;
 streamView.onVisibilityHidden();
 } else {
@@ -10830,7 +10934,7 @@ requestFrame();
 });
 reducedQuery.addEventListener?.('change', () => {if(reducedQuery.matches)abortEndurance('motion-preference-changed');requestFrame();});
 canvas.addEventListener('webglcontextlost', e => {
-e.preventDefault(); lost = true; contextEpoch++; abortEndurance('context-lost'); cancelAnimationFrame(pending); pending = 0;
+e.preventDefault(); lost = true; contextEpoch++; abortEndurance('context-lost'); groveWind?.pause(); cancelAnimationFrame(pending); pending = 0;
 renderer?.dispose(); renderer = undefined;
 streamView.onContextLost();
 delete canvas.dataset.tile;
@@ -10840,7 +10944,21 @@ setStatus('Graphics paused. Waiting for recovery…');
 });
 canvas.addEventListener('webglcontextrestored', () => { lost = false; start(); });
 new ResizeObserver(requestFrame).observe(canvas);
-window.addEventListener('pagehide', e => { abortEndurance('pagehide'); if (!e.persisted) { cancelAnimationFrame(pending); renderer?.dispose(); renderer = undefined; } });
+window.addEventListener('pagehide', e => {
+abortEndurance('pagehide');
+if (groveWind) {
+windPageSuspended = true;
+groveWind.pause();
+cancelAnimationFrame(pending);
+pending = 0;
+}
+if (!e.persisted) { cancelAnimationFrame(pending); renderer?.dispose(); renderer = undefined; }
+});
+if (groveWind) window.addEventListener('pageshow', e => {
+if (!e.persisted || !windPageSuspended) return;
+windPageSuspended = false;
+requestFrame();
+});
 if(endurance){
 enduranceButton=document.createElement('button');
 enduranceButton.textContent='Run streaming endurance';
@@ -10869,7 +10987,7 @@ type: 'module', updateViaCache: 'none'
 }
 return {};
 };
-m[47]=()=>{
+m[48]=()=>{
 function heightAt(seed, x, z) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
 throw new RangeError('seed must be an unsigned 32-bit integer');
@@ -10920,5 +11038,5 @@ return Math.max(0, elevation) * 0.62;
 }
 return {heightAt,terrainY};
 };
-const routes={"scene-lab.html":44,"terrain-stream.html":46};
+const routes={"scene-lab.html":45,"terrain-stream.html":47};
 await load(routes[new URL(location.href).pathname.split('/').pop()]??7);
