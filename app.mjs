@@ -1,6 +1,7 @@
 const m=[];const t=[];const load=i=>t[i]??=m[i]();
 m[0]=()=>{
 
+const {createWebGL2Program}=load(17);
 const {getDaylightPreset}=load(24);
 const {SHARED_OCEAN_HORIZON_GLSL}=load(30);
 
@@ -187,35 +188,6 @@ void main() {
   color = vec4(sky, 1.0);
 }`;
 
-function linkCloudProgram(gl) {
-const program = gl.createProgram();
-if (!program) throw new Error('WebGL could not allocate cloud sky program.');
-try {
-for (const [type, src] of [[gl.VERTEX_SHADER, VERTEX_SRC], [gl.FRAGMENT_SHADER, FRAGMENT_SRC]]) {
-const sh = gl.createShader(type);
-if (!sh) throw new Error('WebGL could not allocate cloud sky shader.');
-try {
-gl.shaderSource(sh, src);
-gl.compileShader(sh);
-if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-throw new Error(gl.getShaderInfoLog(sh) || 'Cloud sky shader compile failed.');
-}
-gl.attachShader(program, sh);
-} finally {
-gl.deleteShader(sh);
-}
-}
-gl.linkProgram(program);
-if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-throw new Error(gl.getProgramInfoLog(program) || 'Cloud sky program link failed.');
-}
-return program;
-} catch (error) {
-gl.deleteProgram(program);
-throw error;
-}
-}
-
 function createCloudSkyPass(gl, { preset = null, phase = 0, daylight = null, oceanHorizon = false } = {}) {
 if (!gl) throw new Error('WebGL 2 context is required for cloud sky pass.');
 let activePreset = getCloudSkyPreset(preset);
@@ -223,13 +195,6 @@ let activePhase = normalizeCloudPhase(phase);
 let activeDaylight = getDaylightPreset(daylight);
 let activeOceanHorizon = Boolean(oceanHorizon);
 let disposed = false;
-
-const program = linkCloudProgram(gl);
-const vao = gl.createVertexArray();
-if (!vao) {
-if (!gl.isContextLost()) gl.deleteProgram(program);
-throw new Error('WebGL could not allocate cloud sky VAO.');
-}
 
 const uniformNames = [
 'eye',
@@ -248,15 +213,30 @@ const uniformNames = [
 'uFogColor',
 'uOceanHorizon',
 ];
-const u = Object.fromEntries(uniformNames.map(n => [n, gl.getUniformLocation(program, n)]));
+const programHandle = createWebGL2Program(gl, {
+vertexSource: VERTEX_SRC,
+fragmentSource: FRAGMENT_SRC,
+label: 'cloud-sky',
+uniforms: uniformNames,
+});
+const {program, uniforms:u} = programHandle;
+let vao;
+try {
+vao = gl.createVertexArray();
+if (!vao || !programHandle.isOwnedBy(gl)) {
+throw new Error('WebGL could not allocate cloud sky VAO.');
+}
+} catch (error) {
+if (vao && programHandle.isOwnedBy(gl)) gl.deleteVertexArray(vao);
+programHandle.dispose();
+throw error;
+}
 
 function dispose() {
 if (disposed) return;
 disposed = true;
-if (!gl.isContextLost()) {
-gl.deleteVertexArray(vao);
-gl.deleteProgram(program);
-}
+if (programHandle.isOwnedBy(gl)) gl.deleteVertexArray(vao);
+programHandle.dispose();
 }
 
 return {
@@ -289,7 +269,7 @@ getPhase() {
 return activePhase;
 },
 draw(eye, aspect) {
-if (disposed || gl.isContextLost()) return false;
+if (!programHandle.isOwnedBy(gl)) return false;
 if (!activePreset) return true;
 
 const prevDepthTest = gl.isEnabled(gl.DEPTH_TEST);
@@ -363,7 +343,7 @@ return {CLOUD_SKY_MODEL,CLOUD_SKY_PRESETS,getCloudSkyPreset,normalizeCloudPhase,
 };
 m[1]=()=>{
 
-const {heightAt, terrainY}=load(58);
+const {heightAt, terrainY}=load(59);
 const {controlShaders}=load(15);
 
 const FINE_CELLS = 32;
@@ -2420,10 +2400,10 @@ return {createTerrainTrailRenderer};
 };
 m[5]=()=>{
 
-const {heightAt}=load(58);
+const {heightAt}=load(59);
 const {createTerrainMesh}=load(8);
 const {createSettlement}=load(13);
-const {createVegetationGroundSampler}=load(50);
+const {createVegetationGroundSampler}=load(51);
 
 const MAX_TRAIL_SEGMENTS = 32;
 const TRAIL_HALF_WIDTH = 0.010;
@@ -2929,19 +2909,19 @@ avoidsBuildings: samplesInsidePaintedBand === 0 && minBuildingClearance >= TRAIL
 return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAIL_PAINTED_HALF_WIDTH,BUILDING_CLEARANCE_MARGIN,REQUIRED_BUILDING_CLEARANCE,MIN_TRAIL_ELEVATION,GRID_STEP_SLOPE_HEURISTIC,TRAIL_GRADING_MODEL,distanceToBuildingFootprint,minClearanceToBuildings,segmentIntersectsInflatedOBB,createTerrainTrail,groundTrailToTerrain};
 };
 m[6]=()=>{
-const {duskAirGLSL}=load(35);
+const {duskAirGLSL}=load(36);
 const {getDaylightPreset}=load(24);
-const {createTerrainResidency}=load(48);
+const {createTerrainResidency}=load(49);
 const {terrainControlShaders}=load(15);
 const {composeMaterialStages}=load(16);
-const {createStreamedForest}=load(36);
+const {createStreamedForest}=load(37);
 
-const {terrainMoistureCorners}=load(45);
-const {cloudShadeGLSL}=load(34);
-const {createStreamedRiver}=load(38);
-const {createStreamedTrail}=load(40);
-const {createStreamedTalus}=load(39);
-const {valleyMistGLSL}=load(41);
+const {terrainMoistureCorners}=load(46);
+const {cloudShadeGLSL}=load(35);
+const {createStreamedRiver}=load(39);
+const {createStreamedTrail}=load(41);
+const {createStreamedTalus}=load(40);
+const {valleyMistGLSL}=load(42);
 const {createWebGL2Program}=load(17);
 
 class TerrainAllocationError extends Error {}
@@ -3461,11 +3441,12 @@ sharedIndexBytes=0;
 return {createTerrainUploadRecovery,terrainMaterialTileOrigin,compactTerrainGrid,terrainWindowShaders,createTerrainWindowRenderer};
 };
 m[7]=async ()=>{
+const {createPointerGesture}=load(31);
 const {createTerrainMesh}=load(8);
 const {createRenderer}=load(15);
 const {createSettlement}=load(13);
-const {addSettlementControl}=load(56);
-const {seedFromSearch}=load(32);
+const {addSettlementControl}=load(57);
+const {seedFromSearch}=load(33);
 
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),quality=document.querySelector('#quality'),settlementButton=document.querySelector('#settlement');
 function setStatus(text){if(status.textContent!==text)status.textContent=text;}
@@ -3477,7 +3458,7 @@ const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
 const compactGeometryOption=params.getAll('compactGeometry');
 const compactGeometry=composedWorld&&compactGeometryOption.length===1&&compactGeometryOption[0]==='1';
-const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(44)):null;
+const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(45)):null;
 let terrainInspector;
 const profilingMode=params.get('profile');
 const profilerModule=composedWorld&&(profilingMode==='1'||profilingMode==='endurance')?await Promise.resolve(load(21)):null;
@@ -3566,15 +3547,15 @@ const trailRendererModule=trailMode?await Promise.resolve(load(4)):null;
 const roofModule=roofMode?await Promise.resolve(load(3)):null;
 const instanceModule=instances?await Promise.resolve(load(27)):null;
 const shadowModule=shadowMode?await Promise.resolve(load(2)):null;
-const vegetationModule=vegetation?await Promise.resolve(load(52)):null;
-const waterModule=waterMode?await Promise.resolve(load(54)):null;
+const vegetationModule=vegetation?await Promise.resolve(load(53)):null;
+const waterModule=waterMode?await Promise.resolve(load(55)):null;
 const riverMode=(composedWorld||waterMode)&&params.get('river')==='1';
-const riverModule=riverMode?await Promise.resolve(load(31)):null;
+const riverModule=riverMode?await Promise.resolve(load(32)):null;
 const contactMode=composedWorld&&params.get('contact')==='1';
 const contactModule=contactMode?await Promise.resolve(load(23)):null;
 const groundMode=composedWorld&&params.get('ground')==='1';
 const facadeMode=composedWorld&&params.get('facades')==='1';
-const facadeModule=facadeMode?await Promise.resolve(load(33)):null;
+const facadeModule=facadeMode?await Promise.resolve(load(34)):null;
 const showcaseMode=composedWorld&&params.get('showcase')==='1';
 const reflectionOption=params.getAll('coastReflection');
 const coastReflection=showcaseMode&&!atmosphereMode&&reflectionOption.length===1&&reflectionOption[0]==='1';
@@ -3640,7 +3621,7 @@ props??=createSettlement(seed).props;
 if(facadeMode&&facadesEnabled)return facadeModule.addSettlementControlWithFacades(base,props);
 return addSettlementControl(base,props);
 }
-const fingers=new Map();
+const orbitGesture=createPointerGesture(2);
 function request(){if(!frame&&!lost&&renderer)frame=requestAnimationFrame(draw);}
 function cameraEye(){
 const r=camera.radius,flat=r*Math.cos(camera.pitch);
@@ -3807,10 +3788,17 @@ request();
 });
 function rotate(x,y=0){coastalProfiler?.cancel('user-input');camera.yaw+=x;camera.pitch=clamp(camera.pitch+y,.19,1.36);request();}
 function zoom(f){coastalProfiler?.cancel('user-input');camera.radius=clamp(camera.radius*f,1.15,5.2);request();}
-const distance=()=>{const [a,b]=[...fingers.values()];return a&&b?Math.hypot(a[0]-b[0],a[1]-b[1]):0;};
-canvas.addEventListener('pointerdown',e=>{coastalProfiler?.cancel('user-input');if(fingers.size>=2)return;canvas.setPointerCapture(e.pointerId);fingers.set(e.pointerId,[e.clientX,e.clientY]);});
-canvas.addEventListener('pointermove',e=>{const p=fingers.get(e.pointerId);if(!p)return;const prev=distance();fingers.set(e.pointerId,[e.clientX,e.clientY]);if(fingers.size===1)rotate((e.clientX-p[0])*.008,(e.clientY-p[1])*.006);else{const now=distance();if(prev>1&&now>1)zoom(prev/now);}});
-for(const name of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(name,e=>fingers.delete(e.pointerId));
+canvas.addEventListener('pointerdown',e=>{
+coastalProfiler?.cancel('user-input');
+orbitGesture.begin(e,id=>canvas.setPointerCapture(id));
+});
+canvas.addEventListener('pointermove',e=>{
+const gesture=orbitGesture.move(e);
+if(gesture?.kind==='drag')rotate(gesture.dx*.008,gesture.dy*.006);
+else if(gesture?.kind==='pinch'&&gesture.before>1&&gesture.after>1)zoom(gesture.before/gesture.after);
+});
+for(const name of ['pointerup','pointercancel','lostpointercapture'])
+canvas.addEventListener(name,e=>orbitGesture.cancel(e.pointerId));
 canvas.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(clamp(e.deltaY,-130,130)*.002));},{passive:false});
 settlementButton.addEventListener('click',()=>{
 coastalProfiler?.cancel('user-input');
@@ -4111,7 +4099,7 @@ setup();
 return {};
 };
 m[8]=()=>{
-const {heightAt, terrainY}=load(58);
+const {heightAt, terrainY}=load(59);
 
 function createTerrainMesh(seed, cells) {
 if (!Number.isInteger(cells) || cells < 2 || cells > 128) throw new RangeError('cells must be 2–128');
@@ -4390,7 +4378,7 @@ height:height+inset, rotationY:t.rotationY, palette:t.palette,
 return {roofDetails};
 };
 m[13]=()=>{
-const {heightAt, terrainY}=load(58);
+const {heightAt, terrainY}=load(59);
 
 const SETTLEMENT_GENERATOR_VERSION = 'coastal-settlement-v1';
 const PROP_LIMIT = 249;
@@ -6218,7 +6206,7 @@ return {createCoastalWorkloadProbe};
 };
 m[23]=()=>{
 
-const {heightAt}=load(58);
+const {heightAt}=load(59);
 
 const CONTACT_MASK_SIZE = 256;
 const CONTACT_SOFT_EDGE = 0.016;
@@ -7537,9 +7525,58 @@ anchor,
 return {OCEAN_HORIZON_UNIFORM_NAMES,SHARED_OCEAN_HORIZON_GLSL,injectOceanPerimeterBlend};
 };
 m[31]=()=>{
+function createPointerGesture(maxPointers) {
+if (maxPointers!==1 && maxPointers!==2) throw new RangeError('Expected one or two pointer slots');
+const contacts=new Map();
+function usable({pointerId,clientX,clientY}) {
+return Number.isSafeInteger(pointerId)&&Number.isFinite(clientX)&&Number.isFinite(clientY);
+}
+function distance() {
+const [a,b]=contacts.values();
+return Math.hypot(a.x-b.x,a.y-b.y);
+}
+return {
+begin(event,capture,{replace=false}={}) {
+const {pointerId:id,clientX:x,clientY:y}=event;
+if (!usable(event) || contacts.has(id) ||
+(contacts.size>=maxPointers && !(replace && maxPointers===1))) return false;
+try { capture(id); }
+catch (error) {
+if (error?.name==='NotFoundError') return false; // Pointer no longer active.
+throw error;
+}
+if (replace && maxPointers===1) contacts.clear();
+contacts.set(id,{x,y,startX:x,startY:y});
+return true;
+},
+move(event) {
+const {pointerId:id,clientX:x,clientY:y}=event;
+const point=contacts.get(id);
+if (!point || !usable(event)) return null;
+const pinching=contacts.size===2;
+const before=pinching?distance():0;
+const dx=x-point.x,dy=y-point.y;
+point.x=x;point.y=y;
+return pinching?{kind:'pinch',before,after:distance()}:{kind:'drag',dx,dy};
+},
+finish(event) {
+const {pointerId:id,clientX:x,clientY:y}=event;
+const point=contacts.get(id);
+if (!point) return null;
+contacts.delete(id);
+if (!usable(event)) return null;
+return {dx:x-point.startX,dy:y-point.startY};
+},
+cancel(pointerId) { return contacts.delete(pointerId); },
+reset() { contacts.clear(); },
+};
+}
+return {createPointerGesture};
+};
+m[32]=()=>{
 
-const {heightAt}=load(58);
-const {createVegetationGroundSampler}=load(50);
+const {heightAt}=load(59);
+const {createVegetationGroundSampler}=load(51);
 
 const MAX_RIVER_SEGMENTS = 32;
 const RIVER_GRID_CELLS = 96;
@@ -7998,8 +8035,8 @@ endsAtCoast: mouthY <= 0.008,
 }
 return {MAX_RIVER_SEGMENTS,RIVER_GRID_CELLS,RIVER_MIN_LENGTH,RIVER_MIN_STEPS,RIVER_MIN_HEAD_ELEVATION,RIVER_HEAD_HALF_WIDTH,RIVER_MOUTH_HALF_WIDTH,RIVER_BANK_FACTOR,RIVER_CLEARANCE,RIVER_MODEL,RIVER_UNIFORM_NAMES,RIVER_GLSL,applyRiverUniforms,createTerrainRiver,evaluateRiverTriangleGrounding};
 };
-m[32]=()=>{
-const {streamingSceneHash}=load(47);
+m[33]=()=>{
+const {streamingSceneHash}=load(48);
 
 const DEFAULT_SCENE_SEED = 2026;
 function parseSceneSeed(value) {
@@ -8129,9 +8166,9 @@ return url;
 }
 return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isShowcaseScene,isStreamingScene,readScenePreset,readSavedScenePreset,readSceneLabPreset,sceneViewerUrl,sceneSetupUrl};
 };
-m[33]=()=>{
+m[34]=()=>{
 
-const {terrainY}=load(58);
+const {terrainY}=load(59);
 
 const FACADE_ATTR_SCALE = 8192;
 
@@ -8518,7 +8555,7 @@ throw new Error('Facade fragment injection could not locate building shading anc
 }
 return {FACADE_ATTR_SCALE,FACADE_MATERIAL_MODEL,computeLegacyDuskOccupancyMask,addSettlementControlWithFacades,FACADE_MATERIAL_GLSL,packFacadeEndpointPayload,injectFacadeMaterialShaders};
 };
-m[34]=()=>{
+m[35]=()=>{
 const CLOUD_SHADE_PERIOD = 16;
 
 const TAU = Math.PI * 2;
@@ -8567,7 +8604,7 @@ vec3 cloudAttenuatedLight(float shade,float sunDot,float ambW,float dirW){
 }`;
 return {CLOUD_SHADE_PERIOD,cloudShadowFactor,evaluateCloudLightGain,cloudShadeGLSL};
 };
-m[35]=()=>{
+m[36]=()=>{
 const duskAirGLSL = `
 vec3 applyDuskAir(vec3 surface, vec3 ray, float travel, float eyeY, float pointY) {
   float lowerDensity = exp(-2.25 * max(0., mix(eyeY, pointY, .25)));
@@ -8581,23 +8618,38 @@ vec3 applyDuskAir(vec3 surface, vec3 ray, float travel, float eyeY, float pointY
 `;
 return {duskAirGLSL};
 };
-m[36]=()=>{
-const {duskAirGLSL}=load(35);
+m[37]=()=>{
+const {duskAirGLSL}=load(36);
 const {terrainControlShaders}=load(15);
 const {worldTileHeightAt}=load(1);
-const {sampleIndexedVegetationFootprint}=load(50);
-const {VEGETATION_TEMPLATES}=load(53);
+const {sampleIndexedVegetationFootprint}=load(51);
+const {VEGETATION_TEMPLATES}=load(54);
 
-const {selectBiomeGrove}=load(45);
-const {groveWindVertexGLSL}=load(37);
-const {CLOUD_SHADE_PERIOD, cloudShadeGLSL}=load(34);
-const {valleyMistGLSL}=load(41);
+const {selectBiomeGrove}=load(46);
+const {groveWindVertexGLSL}=load(38);
+const {CLOUD_SHADE_PERIOD, cloudShadeGLSL}=load(35);
+const {valleyMistGLSL}=load(42);
 const {createWebGL2Program}=load(17);
 
 const treesPerTile = 6;
 const stride = 8;
 const STREAMED_TREE_LIMIT = 9 * treesPerTile;
 const STREAMED_TREE_FADE_END = .84;
+
+function fadeVisibleForestPrefix(packed,count,anchorX,anchorZ,lookX,lookZ) {
+const f=Math.fround;
+const ax=f(anchorX),az=f(anchorZ),tx=f(lookX),tz=f(lookZ);
+if (!Number.isFinite(ax)||!Number.isFinite(az)||!Number.isFinite(tx)||!Number.isFinite(tz)) return count;
+const edge=f(STREAMED_TREE_FADE_END)+.0001;
+for (let i=count-1;i>=0;i--) {
+const offset=i*8;
+const x=f(packed[offset]-ax),z=f(packed[offset+2]-az);
+const separation=Math.max(Math.abs(f(x-tx)),Math.abs(f(z-tz)));
+if (!(separation>edge) || !Number.isFinite(separation)) return i+1;
+}
+return 0;
+}
+
 const placementGrid = [[6,6],[16,6],[26,6],[6,22],[16,22],[26,22]];
 const trunk = VEGETATION_TEMPLATES.trunk;
 const ring = Array.from({length:6}, (_,i)=>[trunk.vertices[i*3],trunk.vertices[i*3+2]]);
@@ -8713,11 +8765,11 @@ uniforms: [
 const buffers=[],groups=[];
 const arrays=[];
 const packed=new Float32Array(STREAMED_TREE_LIMIT*stride);
-let count=0,uploads=0,bytes=packed.byteLength,failed=false,disposed=false;
+let count=0,submitted=0,uploads=0,bytes=packed.byteLength,failed=false,disposed=false;
 function dispose(){
 if(disposed)return;
 disposed=true;
-count=0;
+count=submitted=0;
 if(!gl.isContextLost()){
 for(const array of arrays)gl.deleteVertexArray(array);
 for(const buffer of buffers)gl.deleteBuffer(buffer);
@@ -8773,7 +8825,7 @@ packed[i+2]+=tileOrigin[1]-origin[1];
 }
 end+=grove.length;
 }
-count=0;
+count=submitted=0;
 failed=false;
 if(end){
 gl.bindBuffer(gl.ARRAY_BUFFER,instances);
@@ -8784,7 +8836,12 @@ if(!failed){count=end/stride;uploads++;}
 }
 },
 draw(anchor,eye,target,aspect,windPhase=0){
-if(!count||disposed||!programHandle.use())return;
+submitted=0;
+if(!count||disposed||!programHandle.isOwnedBy(gl))return;
+const ax=anchor[0]-origin[0],az=anchor[1]-origin[1];
+const visiblePrefix=fadeVisibleForestPrefix(packed,count,ax,az,target[0],target[2]);
+if(!visiblePrefix||!programHandle.use())return;
+submitted=visiblePrefix;
 if(dusk){
 gl.uniform3fv(u.streamSun,dusk.sunDirection);
 gl.uniform3fv(u.streamSunColor,dusk.sunColor);
@@ -8795,14 +8852,14 @@ if(wind)gl.uniform1f(u.windPhase,windPhase);
 gl.uniform3fv(u.eye,eye);
 gl.uniform3fv(u.lookAt,target);
 gl.uniform1f(u.aspect,aspect);
-gl.uniform2f(u.forestAnchor,anchor[0]-origin[0],anchor[1]-origin[1]);
+gl.uniform2f(u.forestAnchor,ax,az);
 for(const group of groups){
 gl.uniform1i(u.trunk,+group.isTrunk);
 gl.bindVertexArray(group.vao);
-gl.drawElementsInstanced(gl.TRIANGLES,group.count,gl.UNSIGNED_SHORT,0,count);
+gl.drawElementsInstanced(gl.TRIANGLES,group.count,gl.UNSIGNED_SHORT,0,submitted);
 }
 },
-stats:()=>({forestTrees:count,forestDraws:count?groups.length:0,forestUploads:uploads,
+stats:()=>({forestTrees:count,forestDraws:submitted?groups.length:0,forestSubmittedTrees:submitted,forestUploads:uploads,
 forestBytes:disposed?0:bytes,forestFailed:failed}),
 dispose,
 };
@@ -8811,9 +8868,9 @@ dispose();
 throw error;
 }
 }
-return {STREAMED_TREE_LIMIT,STREAMED_TREE_FADE_END,buildStreamedGrove,createStreamedForest};
+return {STREAMED_TREE_LIMIT,STREAMED_TREE_FADE_END,fadeVisibleForestPrefix,buildStreamedGrove,createStreamedForest};
 };
-m[37]=()=>{
+m[38]=()=>{
 const GROVE_WIND_PERIOD = 4 * Math.PI;
 const GROVE_WIND_SPEED = 1.65;
 
@@ -8897,11 +8954,11 @@ vec3 applyGroveWind(vec3 tv,vec4 rt,vec4 sh,float fd,bool isTrunk){
 }`;
 return {GROVE_WIND_PERIOD,GROVE_WIND_SPEED,createGroveWindClock,evaluateGroveWind,groveWindVertexGLSL};
 };
-m[38]=()=>{
+m[39]=()=>{
 const {uploadWindowMesh}=load(18);
 
-const {terrainY}=load(58);
-const {valleyMistGLSL}=load(41);
+const {terrainY}=load(59);
+const {valleyMistGLSL}=load(42);
 const {createWebGL2Program}=load(17);
 
 const STREAMED_RIVER_MODEL = Object.freeze({
@@ -9503,11 +9560,11 @@ programHandle.dispose();
 }
 return {STREAMED_RIVER_MODEL,createStreamedRiverCorridor,evaluateRiverCorridor,carveRiverHeight,isInsideRiverChannel,tileIntersectsRiver,buildRiverTileWaterMesh,createStreamedRiver};
 };
-m[39]=()=>{
+m[40]=()=>{
 
 const {terrainControlShaders}=load(15);
 const {createRidgedUplandSampler}=load(1);
-const {terrainY}=load(58);
+const {terrainY}=load(59);
 
 const STREAMED_TALUS_MODEL = Object.freeze({
 kind: 'instanced-alpine-talus-scree',
@@ -9931,10 +9988,10 @@ throw error;
 }
 return {STREAMED_TALUS_MODEL,STREAMED_TALUS_LIMIT,TALUS_ROCK_TEMPLATE,sampleIndexedTalusFootprint,buildStreamedTalus,createStreamedTalus};
 };
-m[40]=()=>{
+m[41]=()=>{
 const {uploadWindowMesh}=load(18);
 
-const {terrainY}=load(58);
+const {terrainY}=load(59);
 
 const STREAMED_TRAIL_MODEL = Object.freeze({
 kind: 'terrain-conforming-upland-footpath',
@@ -10682,7 +10739,7 @@ gl.deleteProgram(program);
 }
 return {STREAMED_TRAIL_MODEL,createStreamedTrailCorridor,tileIntersectsTrail,isInsideTrailCorridor,buildTrailTileMesh,createStreamedTrail};
 };
-m[41]=()=>{
+m[42]=()=>{
 
 const STREAMED_VALLEY_MIST_MODEL = Object.freeze({
 kind: 'analytic-exponential-valley-mist',
@@ -10768,13 +10825,13 @@ vec3 applyValleyMist(vec3 surfaceColor, vec3 eyePos, vec3 worldPoint) {
 `;
 return {STREAMED_VALLEY_MIST_MODEL,evaluateValleyMist,valleyMistGLSL};
 };
-m[42]=()=>{
+m[43]=()=>{
 const {createRidgedUplandSampler, createWorldTerrainTile}=load(1);
 const {carveRiverHeight,
 createStreamedRiverCorridor,
-isInsideRiverChannel,}=load(38);
+isInsideRiverChannel,}=load(39);
 const {createStreamedTrailCorridor,
-isInsideTrailCorridor,}=load(40);
+isInsideTrailCorridor,}=load(41);
 
 const PROFILE_FLAGS = new Set([
 'adaptive', 'haze', 'large', 'compact', 'ridges', 'material', 'air', 'forest',
@@ -10905,7 +10962,7 @@ toLocalTile: ([x, z]) => [x - originX, z - originZ],
 }
 return {createStreamedWorld};
 };
-m[43]=()=>{
+m[44]=()=>{
 const STREAM_ENDURANCE_PLAN=Object.freeze({
 id:'PRISM-QA-STREAM-V1',warmupMs:10000,measureMs:300000,windowMs:30000,
 minIntervals:120,maxIntervals:65536,maxLegs:4096,
@@ -11004,8 +11061,8 @@ report:()=>report,
 }
 return {STREAM_ENDURANCE_PLAN,selectStreamingEndurance,createStreamingEnduranceDriver};
 };
-m[44]=()=>{
-const {coastalViewRay,createTerrainPicker}=load(46);
+m[45]=()=>{
+const {coastalViewRay,createTerrainPicker}=load(47);
 
 function makeTerrainTapTracker(slop=7){
 const active=new Map();
@@ -11082,7 +11139,7 @@ return { reset(){lastTerrain=undefined;pick=undefined;taps.reset();if(armed)labe
 }
 return {makeTerrainTapTracker,attachTerrainInspector};
 };
-m[45]=()=>{
+m[46]=()=>{
 function terrainMoistureCorners(seed, x, z) {
 const cellX = Math.floor(x / 2), cellZ = Math.floor(z / 2);
 function corner(cx, cz) {
@@ -11123,7 +11180,7 @@ return Float32Array.from(selected);
 }
 return {terrainMoistureCorners,wetnessAtRoot,selectBiomeGrove};
 };
-m[46]=()=>{
+m[47]=()=>{
 const eps=1e-10;
 const finite3=v=>v?.length===3&&Number.isFinite(v[0])&&Number.isFinite(v[1])&&Number.isFinite(v[2]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -11188,7 +11245,7 @@ return hit;
 }
 return {coastalViewRay,createTerrainPicker};
 };
-m[47]=()=>{
+m[48]=()=>{
 const profiles = new Map();
 const scenes = new Map();
 for (const [hash, profile, scene] of [
@@ -11227,7 +11284,7 @@ const terrainProfileForHash = hash => profiles.get(hash);
 const streamingSceneHash = scene => scenes.get(scene);
 return {terrainProfileForHash,streamingSceneHash};
 };
-m[48]=()=>{
+m[49]=()=>{
 function createTerrainResidency({ createTile, retireTile, selectVariant = null }) {
 if (typeof createTile !== 'function' || typeof retireTile !== 'function')
 throw new TypeError('Tile lifecycle callbacks are required');
@@ -11312,7 +11369,7 @@ sweep();
 }
 return {createTerrainResidency};
 };
-m[49]=()=>{
+m[50]=()=>{
 
 const TERRAIN_STREAM_VIEW_MODEL = Object.freeze({
 kind: 'continuous-resident-window-terrain-view',
@@ -11511,9 +11568,9 @@ return `${clamp(focus[0], x - 1, x + 1)},${clamp(focus[1], z - 1, z + 1)}`;
 }
 return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView,createTerrainLodFocus};
 };
-m[50]=()=>{
-const {VEGETATION_STRIDE}=load(51);
-const {VEGETATION_TEMPLATES}=load(53);
+m[51]=()=>{
+const {VEGETATION_STRIDE}=load(52);
+const {VEGETATION_TEMPLATES}=load(54);
 
 const CLEARANCE = 1e-6; // Float32 transform/readback tolerance in scene units.
 const cross = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
@@ -11638,8 +11695,8 @@ return { records, groups: packet.groups };
 }
 return {sampleIndexedVegetationFootprint,createVegetationGroundSampler,groundVegetationPacket};
 };
-m[51]=()=>{
-const {heightAt, terrainY}=load(58);
+m[52]=()=>{
+const {heightAt, terrainY}=load(59);
 
 const VEGETATION_LIMIT = 256;
 const VEGETATION_STRIDE = 9;
@@ -11701,7 +11758,7 @@ return { records, groups: groups.filter(group => group.count > 0) };
 }
 return {VEGETATION_LIMIT,VEGETATION_STRIDE,createVegetationLayout,createVegetationPacket};
 };
-m[52]=()=>{
+m[53]=()=>{
 const {createRenderer}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -11710,10 +11767,10 @@ getAtmospherePreset,}=load(19);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
 getDaylightPreset,}=load(24);
-const {VEGETATION_STRIDE}=load(51);
-const {VEGETATION_TEMPLATES}=load(53);
-const {groundVegetationPacket}=load(50);
-const {createVegetationPacket}=load(51);
+const {VEGETATION_STRIDE}=load(52);
+const {VEGETATION_TEMPLATES}=load(54);
+const {groundVegetationPacket}=load(51);
+const {createVegetationPacket}=load(52);
 
 const VEGETATION_WIND_MODEL = Object.freeze({
 kind: 'height-weighted-vertex-sway',
@@ -12107,7 +12164,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {groundVegetationPacket,createVegetationPacket,VEGETATION_WIND_MODEL,normalizeVegetationWind,createVegetationRenderer};
 };
-m[53]=()=>{
+m[54]=()=>{
 function radial(sides, rings, phase = 0) {
 const values = [], indices = [];
 const rows = rings.map(([y, radius], ring) => {
@@ -12138,7 +12195,7 @@ broadleaf: radial(8, [[0.26, 0], [0.50, 0.95], [0.72, 1], [0.92, 0.57], [1, 0]],
 });
 return {VEGETATION_TEMPLATES};
 };
-m[54]=()=>{
+m[55]=()=>{
 const {controlShaders}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -12151,13 +12208,13 @@ getDaylightPreset,}=load(24);
 const {RIVER_BANK_FACTOR,
 RIVER_GLSL,
 RIVER_UNIFORM_NAMES,
-applyRiverUniforms,}=load(31);
+applyRiverUniforms,}=load(32);
 const {CONTACT_GLSL,
 CONTACT_STRENGTH,
 CONTACT_UNIFORM_NAMES,
 uploadContactShadeTexture,}=load(23);
 const {injectGroundMaterialShader}=load(26);
-const {injectFacadeMaterialShaders, packFacadeEndpointPayload}=load(33);
+const {injectFacadeMaterialShaders, packFacadeEndpointPayload}=load(34);
 const {OCEAN_HORIZON_UNIFORM_NAMES, injectOceanPerimeterBlend}=load(30);
 const {CAST_SHADOW_UNIFORM_NAMES,
 createCoastalCastShadowPass,
@@ -12809,8 +12866,8 @@ dispose,
 }
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
-m[55]=()=>{
-const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(32);
+m[56]=()=>{
+const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(33);
 
 const form = document.getElementById('preset');
 const scene = form.elements.namedItem('scene');
@@ -13009,8 +13066,8 @@ checkUpdate.disabled = false;
 }
 return {};
 };
-m[56]=()=>{
-const {terrainY}=load(58);
+m[57]=()=>{
+const {terrainY}=load(59);
 
 function addSettlementControl(terrain, props) {
 const vertices = [...terrain.vertices], indices = [...terrain.indices];
@@ -13055,13 +13112,14 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 }
 return {addSettlementControl};
 };
-m[57]=()=>{
-const {terrainProfileForHash}=load(47);
-const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(43);
+m[58]=()=>{
+const {createPointerGesture}=load(31);
+const {terrainProfileForHash}=load(48);
+const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(44);
 const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
-const {createTerrainStreamView, createTerrainLodFocus}=load(49);
-const {createGroveWindClock}=load(37);
-const {createStreamedWorld}=load(42);
+const {createTerrainStreamView, createTerrainLodFocus}=load(50);
+const {createGroveWindClock}=load(38);
+const {createStreamedWorld}=load(43);
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -13283,15 +13341,19 @@ canvas.addEventListener('keydown', e => {
 const name = { ArrowLeft: 'west', ArrowRight: 'east', ArrowUp: 'north', ArrowDown: 'south' }[e.key];
 if (name) { e.preventDefault(); move(name); }
 });
-let touch;
-canvas.addEventListener('pointerdown', e => { if (!e.isPrimary) return; touch = [e.pointerId, e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
-canvas.addEventListener('pointerup', e => {
-if (touch?.[0] !== e.pointerId) return;
-const dx = e.clientX - touch[1], dz = e.clientY - touch[2]; touch = null;
-if (Math.max(Math.abs(dx), Math.abs(dz)) >= 36)
-move(Math.abs(dx) >= Math.abs(dz) ? (dx < 0 ? 'east' : 'west') : (dz < 0 ? 'south' : 'north'));
+const swipeGesture=createPointerGesture(1);
+canvas.addEventListener('pointerdown',e=>{
+if(e.isPrimary)swipeGesture.begin(e,id=>canvas.setPointerCapture(id),{replace:true});
 });
-for (const ev of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(ev, () => { touch = null; });
+canvas.addEventListener('pointerup',e=>{
+const swipe=swipeGesture.finish(e);
+if(!swipe)return;
+const {dx,dy:dz}=swipe;
+if(Math.max(Math.abs(dx),Math.abs(dz))>=36)
+move(Math.abs(dx)>=Math.abs(dz)?(dx<0?'east':'west'):(dz<0?'south':'north'));
+});
+for(const name of ['pointercancel','lostpointercapture'])
+canvas.addEventListener(name,e=>swipeGesture.cancel(e.pointerId));
 document.addEventListener('visibilitychange', () => {
 if (document.visibilityState !== 'visible') {
 abortEndurance('hidden');
@@ -13357,7 +13419,7 @@ type: 'module', updateViaCache: 'none'
 }
 return {};
 };
-m[58]=()=>{
+m[59]=()=>{
 function heightAt(seed, x, z) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
 throw new RangeError('seed must be an unsigned 32-bit integer');
@@ -13408,5 +13470,5 @@ return Math.max(0, elevation) * 0.62;
 }
 return {heightAt,terrainY};
 };
-const routes={"scene-lab.html":55,"terrain-stream.html":57};
+const routes={"scene-lab.html":56,"terrain-stream.html":58};
 await load(routes[new URL(location.href).pathname.split('/').pop()]??7);
