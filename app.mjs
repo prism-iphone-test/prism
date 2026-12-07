@@ -3042,12 +3042,29 @@ compact[2*i+1]=verts[4*i+3];
 return includeBounds ? {compact,edge,bounds:{lo:[0,lowY,0],hi:[1,highY,1]}} : {compact,edge};
 }
 
-function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false, atmosphericDepth = false, shallowWater = false) {
+function terrainWindowShaders(haze = false, localCoordinates = false, compactGrid = false, weatheredMaterial = false, atmosphericDepth = false, shallowWater = false, waterHorizonFade = false, inclinedStrata = false) {
 if(compactGrid&&!localCoordinates)throw new RangeError('Compact terrain requires local coordinates');
 if(weatheredMaterial&&!localCoordinates)throw new RangeError('Weathered material requires local coordinates');
 if(atmosphericDepth&&(!weatheredMaterial||!haze))throw new RangeError('Atmospheric depth requires weathered terrain with haze');
 const surface = atmosphericDepth ? ridgelandsAirOutput : haze ? hazeSurfaceOutput : stockSurfaceOutput;
-const colorOutput = (weatheredMaterial ? materialSurface : '') + (shallowWater ? shallowWaterSurface : '') + surface;
+if(waterHorizonFade&&(!localCoordinates||!haze))throw new RangeError('Water horizon fade requires local terrain with haze');
+const waterFade=waterHorizonFade ? `
+    // Camera-depth attenuation must not follow the resident tile anchor.
+    float edgeFog=smoothstep(1.80,2.60,depth);
+    float wet=1.-smoothstep(-.08,-.03,elevation);
+    color.rgb=mix(color.rgb,vec3(.37,.54,.62),edgeFog*wet);
+  ` : '';
+if(inclinedStrata&&!weatheredMaterial)throw new RangeError('Inclined rock strata require weathered material');
+const strataSurface=inclinedStrata ? materialSurface.replace(
+'float stratum = filteredTerrainBand(vec2(29., 17.));\n  float mottling = filteredTerrainBand(vec2(9., -13.));',
+`float mottlePhase = dot(materialPosition,vec2(9.,-13.)) * .0625;
+  float rawMottle = cos(6.28318530718 * fract(mottlePhase));
+  float mottleWidth = fwidth(mottlePhase);
+  float mottling = rawMottle * (1. - smoothstep(.18,.48,mottleWidth));
+  float stratum = filteredHeightStratum(rawMottle)
+                 * mix(.32,.84,smoothstep(-.45,.5,mottling));`,
+) : materialSurface;
+const colorOutput = (weatheredMaterial ? strataSurface : '') + (shallowWater ? shallowWaterSurface : '') + surface + waterFade;
 let [vertex,fragment] = terrainControlShaders(weatheredMaterial || shallowWater || haze ? colorOutput : undefined);
 if(compactGrid)vertex=vertex.replace('layout(location=0) in vec4 v;',
 'layout(location=0) in vec2 heightElevation; uniform highp int gridEdge;')
@@ -3055,7 +3072,16 @@ if(compactGrid)vertex=vertex.replace('layout(location=0) in vec4 v;',
 if(weatheredMaterial) {
 vertex = vertex.replace('void main(){', 'uniform vec2 materialTileOrigin; out highp vec2 materialPosition;\nvoid main(){')
 .replace('point=v.xyz;', 'materialPosition=v.xz+materialTileOrigin; point=v.xyz;');
-fragment = fragment.replace('void main(){', materialBands + 'void main(){');
+const rockStrata = inclinedStrata ? `
+float filteredHeightStratum(float rawMottle) {
+  // Elevation anchors the bands; camera rebasing cannot slide the bedding.
+  // Do not take a higher-order derivative of derivative-filtered mottling.
+  float phase = dot(materialPosition,vec2(3.,-2.)) * .0625 + point.y * 9. + .19 * rawMottle;
+  float width = fwidth(phase);
+  return cos(6.28318530718 * fract(phase)) * (1. - smoothstep(.18, .48, width));
+}
+` : '';
+fragment = fragment.replace('void main(){', materialBands + rockStrata + 'void main(){');
 }
 if(!localCoordinates)return [vertex,fragment];
 return [
@@ -3112,12 +3138,12 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, shallowWater=false }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false }) {
 if (streamedForest && !localCoordinates) throw new RangeError('Streamed forest requires local coordinates');
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
-const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial,atmosphericDepth,shallowWater);
+const [vertex, fragment] = terrainWindowShaders(haze,localCoordinates,compactGrid,weatheredMaterial,atmosphericDepth,shallowWater,waterHorizonFade,inclinedStrata);
 const program = gl.createProgram();
 if (!program) throw new Error('Could not allocate terrain window program');
 try {
@@ -7653,11 +7679,12 @@ const scenes = Object.freeze([
 ['stream-haze', 'Hazy streaming terrain', 'Explore distance haze over terrain that adapts as you move.'],
 ['stream-ridges', 'Weathered ridgelands', 'Explore a large-world ridge-and-valley study with filtered upland materials.'],
 ['stream-wooded', 'Wooded ridgelands', 'Explore sparse upland groves on weathered ridges with atmospheric depth.'],
+['stream-ridges-coast', 'Ridges to coast', 'Follow the wooded ridges down to layered cliffs, shallow inlets, and a softened water horizon.'],
 ].map(Object.freeze));
 
 const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
-const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded';
+const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded' || scene === 'stream-ridges-coast';
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7716,6 +7743,7 @@ if (scene !== 'stream') dest.searchParams.set('offline', '1');
 if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
 if (scene === 'stream-ridges') dest.hash = 'large-world+compact+ridges+material';
 if (scene === 'stream-wooded') dest.hash = 'large-world+compact+ridges+material+air+forest';
+if (scene === 'stream-ridges-coast') dest.hash = 'large-world+compact+ridges+material+air+forest+strata+shallows+horizon';
 if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -10418,12 +10446,15 @@ const terrainMode = new Map([
 ['#large-world', {adaptive:true,haze:true,large:true}],
 ['#large-world+compact', {adaptive:true,haze:true,large:true,compact:true}],
 ['#large-world+compact+shallows', {adaptive:true,haze:true,large:true,compact:true,shallows:true}],
+['#large-world+compact+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,shallows:true,waterHorizonFade:true}],
 ['#large-world+compact+forest', {adaptive:true,haze:true,large:true,compact:true,forest:true}],
 ['#large-world+compact+material', {adaptive:true,haze:true,large:true,compact:true,material:true}],
 ['#large-world+compact+ridges', {adaptive:true,haze:true,large:true,compact:true,ridges:true}],
 ['#large-world+compact+ridges+material', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true}],
+['#large-world+compact+ridges+material+strata', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,strata:true}],
 ['#large-world+compact+ridges+material+air', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true}],
 ['#large-world+compact+ridges+material+air+forest', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true}],
+['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true}],
 ['#adaptive-lod+haze', {adaptive:true,haze:true}],
 ]).get(location.hash);
 const largeWorld = terrainMode?.large === true;
@@ -10591,6 +10622,8 @@ compactGrid: compactWorld,
 weatheredMaterial: terrainMode?.material === true,
 atmosphericDepth: terrainMode?.air === true,
 shallowWater: terrainMode?.shallows === true,
+waterHorizonFade: terrainMode?.waterHorizonFade === true,
+inclinedStrata: terrainMode?.strata === true,
 streamedForest: terrainMode?.forest ? {seed,origin:[originX,originZ]} : null,
 shareIndices: true,
 haze: terrainMode?.haze === true,
