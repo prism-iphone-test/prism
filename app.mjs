@@ -363,7 +363,7 @@ return {CLOUD_SKY_MODEL,CLOUD_SKY_PRESETS,getCloudSkyPreset,normalizeCloudPhase,
 };
 m[1]=()=>{
 
-const {heightAt, terrainY}=load(49);
+const {heightAt, terrainY}=load(51);
 const {controlShaders}=load(15);
 
 const FINE_CELLS = 32;
@@ -2420,10 +2420,10 @@ return {createTerrainTrailRenderer};
 };
 m[5]=()=>{
 
-const {heightAt}=load(49);
+const {heightAt}=load(51);
 const {createTerrainMesh}=load(8);
 const {createSettlement}=load(13);
-const {createVegetationGroundSampler}=load(41);
+const {createVegetationGroundSampler}=load(43);
 
 const MAX_TRAIL_SEGMENTS = 32;
 const TRAIL_HALF_WIDTH = 0.010;
@@ -2931,12 +2931,13 @@ return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAI
 m[6]=()=>{
 const {duskAirGLSL}=load(32);
 const {getDaylightPreset}=load(21);
-const {createTerrainResidency}=load(39);
+const {createTerrainResidency}=load(41);
 const {terrainControlShaders}=load(15);
 const {createStreamedForest}=load(33);
 
-const {terrainMoistureCorners}=load(37);
+const {terrainMoistureCorners}=load(38);
 const {cloudShadeGLSL}=load(31);
+const {createStreamedRiver}=load(35);
 
 class TerrainAllocationError extends Error {}
 
@@ -3215,7 +3216,7 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false, alpine=false, streamDusk=false, moistureBiome=false, cloudShade=false, shorelineFoam=false, biomeSeed=2026 }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, streamedRiver=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false, alpine=false, streamDusk=false, moistureBiome=false, cloudShade=false, shorelineFoam=false, biomeSeed=2026 }) {
 if (streamedForest?.biomeAware && (!moistureBiome || streamedForest.seed !== biomeSeed)) throw new RangeError("Forest needs the matching moisture field");
 if (streamedForest?.wind && !streamedForest?.biomeAware) throw new RangeError('Streamed grove wind requires the moisture biome forest');
 if (streamedForest?.cloudShade && !cloudShade) throw new RangeError('Streamed forest cloud shade requires terrain cloud shade');
@@ -3223,6 +3224,7 @@ if (cloudShade && streamedForest && !streamedForest.cloudShade) throw new RangeE
 if (cloudShade && streamedForest?.wind) throw new RangeError('Streamed wind cannot use static cloud shade');
 if (cloudShade && streamDusk) throw new RangeError('Cloud shade supports daylight only');
 if (streamedForest && !localCoordinates) throw new RangeError('Streamed forest requires local coordinates');
+if (streamedRiver && !localCoordinates) throw new RangeError('Streamed river requires local coordinates');
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
@@ -3252,10 +3254,12 @@ gl.deleteProgram(program);
 throw e;
 }
 
-let forest;
+let forest, river;
 try {
-if (streamedForest) forest=createStreamedForest(gl,streamedForest.seed,streamedForest.origin,dusk,atmosphericDepth,streamedForest.biomeAware===true,streamedForest.wind===true,streamedForest.cloudShade===true);
+if (streamedForest) forest=createStreamedForest(gl,streamedForest.seed,streamedForest.origin,dusk,atmosphericDepth,streamedForest.biomeAware===true,streamedForest.wind===true,streamedForest.cloudShade===true,streamedForest.excludePoint??null);
+if (streamedRiver) river=createStreamedRiver(gl,streamedRiver.corridor,atmosphericDepth);
 } catch (error) {
+forest?.dispose();
 if (!gl.isContextLost()) gl.deleteProgram(program);
 throw error;
 }
@@ -3295,6 +3299,7 @@ const prepared=compactGrid?compactTerrainGrid(vertices,cells,indices,cullTiles):
 const packed=prepared?.compact??vertices;
 const slot = {ownsIndex:!shared};
 if(forest)slot.grove=forest.prepare(mesh);
+if(river)slot.river=river.prepare(mesh);
 try {
 slot.vao = gl.createVertexArray();
 slot.vb = gl.createBuffer();
@@ -3356,6 +3361,7 @@ step(budget) {
 if (gl.isContextLost()) return null;
 const work=pool.step(budget);
 if(forest&&work.changed)forest.publish(pool.visible());
+if(river&&work.changed)river.publish(pool.visible());
 return work;
 },
 draw(eye,lookAt,windPhase=0) {
@@ -3393,6 +3399,7 @@ if(weatheredMaterial)gl.uniform2f(u.materialTileOrigin,t.materialOrigin[0],t.mat
 gl.bindVertexArray(t.vao);
 gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
+river?.draw(anchor,e,t,aspect);
 forest?.draw(anchor,e,t,aspect,windPhase);
 gl.bindVertexArray(null);
 return !gl.isContextLost() && gl.getError()===gl.NO_ERROR;
@@ -3407,11 +3414,13 @@ fineTiles:pool.visible().filter(tile=>tile.variant==='fine').length,
 ...(shareIndices?{indexUploads,sharedIndexBytes}:{}),
 ...(cullTiles?{culledTiles,submittedTriangles}:{}),
 ...forest?.stats(),
+...river?.stats(),
 }),
 dispose() {
 if (closed) return;
 closed=true;
 pool.dispose();
+river?.dispose();
 forest?.dispose();
 if (!gl.isContextLost()){
 for(const entry of indexCache)gl.deleteBuffer(entry.buffer);
@@ -3428,7 +3437,7 @@ m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
 const {createRenderer}=load(15);
 const {createSettlement}=load(13);
-const {addSettlementControl}=load(47);
+const {addSettlementControl}=load(49);
 const {seedFromSearch}=load(29);
 
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),quality=document.querySelector('#quality'),settlementButton=document.querySelector('#settlement');
@@ -3441,7 +3450,7 @@ const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
 const compactGeometryOption=params.getAll('compactGeometry');
 const compactGeometry=composedWorld&&compactGeometryOption.length===1&&compactGeometryOption[0]==='1';
-const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(36)):null;
+const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(37)):null;
 let terrainInspector;
 const profilingMode=params.get('profile');
 const profilerModule=composedWorld&&(profilingMode==='1'||profilingMode==='endurance')?await Promise.resolve(load(18)):null;
@@ -3530,8 +3539,8 @@ const trailRendererModule=trailMode?await Promise.resolve(load(4)):null;
 const roofModule=roofMode?await Promise.resolve(load(3)):null;
 const instanceModule=instances?await Promise.resolve(load(24)):null;
 const shadowModule=shadowMode?await Promise.resolve(load(2)):null;
-const vegetationModule=vegetation?await Promise.resolve(load(43)):null;
-const waterModule=waterMode?await Promise.resolve(load(45)):null;
+const vegetationModule=vegetation?await Promise.resolve(load(45)):null;
+const waterModule=waterMode?await Promise.resolve(load(47)):null;
 const riverMode=(composedWorld||waterMode)&&params.get('river')==='1';
 const riverModule=riverMode?await Promise.resolve(load(28)):null;
 const contactMode=composedWorld&&params.get('contact')==='1';
@@ -4075,7 +4084,7 @@ setup();
 return {};
 };
 m[8]=()=>{
-const {heightAt, terrainY}=load(49);
+const {heightAt, terrainY}=load(51);
 
 function createTerrainMesh(seed, cells) {
 if (!Number.isInteger(cells) || cells < 2 || cells > 128) throw new RangeError('cells must be 2–128');
@@ -4354,7 +4363,7 @@ height:height+inset, rotationY:t.rotationY, palette:t.palette,
 return {roofDetails};
 };
 m[13]=()=>{
-const {heightAt, terrainY}=load(49);
+const {heightAt, terrainY}=load(51);
 
 const SETTLEMENT_GENERATOR_VERSION = 'coastal-settlement-v1';
 const PROP_LIMIT = 249;
@@ -5969,7 +5978,7 @@ return {createCoastalWorkloadProbe};
 };
 m[20]=()=>{
 
-const {heightAt}=load(49);
+const {heightAt}=load(51);
 
 const CONTACT_MASK_SIZE = 256;
 const CONTACT_SOFT_EDGE = 0.016;
@@ -7289,8 +7298,8 @@ return {OCEAN_HORIZON_UNIFORM_NAMES,SHARED_OCEAN_HORIZON_GLSL,injectOceanPerimet
 };
 m[28]=()=>{
 
-const {heightAt}=load(49);
-const {createVegetationGroundSampler}=load(41);
+const {heightAt}=load(51);
+const {createVegetationGroundSampler}=load(43);
 
 const MAX_RIVER_SEGMENTS = 32;
 const RIVER_GRID_CELLS = 96;
@@ -7750,6 +7759,8 @@ endsAtCoast: mouthY <= 0.008,
 return {MAX_RIVER_SEGMENTS,RIVER_GRID_CELLS,RIVER_MIN_LENGTH,RIVER_MIN_STEPS,RIVER_MIN_HEAD_ELEVATION,RIVER_HEAD_HALF_WIDTH,RIVER_MOUTH_HALF_WIDTH,RIVER_BANK_FACTOR,RIVER_CLEARANCE,RIVER_MODEL,RIVER_UNIFORM_NAMES,RIVER_GLSL,applyRiverUniforms,createTerrainRiver,evaluateRiverTriangleGrounding};
 };
 m[29]=()=>{
+const {streamingSceneHash}=load(40);
+
 const DEFAULT_SCENE_SEED = 2026;
 function parseSceneSeed(value) {
 if (typeof value !== 'string' || !/^[0-9]{1,10}$/.test(value)) return null;
@@ -7779,11 +7790,12 @@ const scenes = Object.freeze([
 ['stream-windy-groves', 'Windy groves', 'Watch the crowns sway across the ridges. Respects your reduced-motion setting.'],
 ['stream-cloud-shade', 'Cloud-shaded ridgelands', 'Explore patches of sunlight and soft cloud shade across the ridges and groves.'],
 ['stream-surf-inlets', 'Surf-lined inlets', 'Explore pale foam in the shallows below the coastal ridges.'],
+['stream-river-valley', 'River Valley', 'Follow a river through a carved valley to the coast. Move east to follow the lower channel.'],
 ].map(Object.freeze));
 
 const isShowcaseScene = scene => scene === 'showcase' || scene === 'showcase-shadows' || scene === 'showcase-reflections';
 
-const isStreamingScene = scene => scene === 'stream' || scene === 'stream-haze' || scene === 'stream-ridges' || scene === 'stream-wooded' || scene === 'stream-ridges-coast' || scene === 'stream-alpine' || scene === 'stream-wooded-dusk' || scene === 'stream-biomes' || scene === 'stream-windy-groves' || scene === 'stream-cloud-shade' || scene === 'stream-surf-inlets';
+const isStreamingScene = scene => scene === 'stream' || streamingSceneHash(scene) !== undefined;
 
 function readScenePreset(params) {
 const only = (key, allowed, fallback) => {
@@ -7839,16 +7851,8 @@ function sceneViewerUrl(params, location) {
 const { scene, detail, sky, seed, light, river, inspect } = readScenePreset(params);
 const dest = new URL(isStreamingScene(scene) ? './terrain-stream.html' : './index.html', location);
 if (scene !== 'stream') dest.searchParams.set('offline', '1');
-if (scene === 'stream-haze') dest.hash = 'adaptive-lod+haze';
-if (scene === 'stream-ridges') dest.hash = 'large-world+compact+ridges+material';
-if (scene === 'stream-wooded') dest.hash = 'large-world+compact+ridges+material+air+forest';
-if (scene === 'stream-ridges-coast') dest.hash = 'large-world+compact+ridges+material+air+forest+strata+shallows+horizon';
-if (scene === 'stream-surf-inlets') dest.hash = 'large-world+compact+ridges+material+air+forest+strata+shallows+horizon+foam';
-if (scene === 'stream-alpine') dest.hash = 'large-world+compact+ridges+material+alpine';
-if (scene === 'stream-wooded-dusk') dest.hash = 'large-world+compact+ridges+material+air+forest+dusk';
-if (scene === 'stream-biomes') dest.hash = 'large-world+compact+ridges+material+air+forest+biomes';
-if (scene === 'stream-windy-groves') dest.hash = 'large-world+compact+ridges+material+air+forest+biomes+wind';
-if (scene === 'stream-cloud-shade') dest.hash = 'large-world+compact+ridges+material+air+forest+biomes+clouds';
+const streamHash = streamingSceneHash(scene);
+if (streamHash) dest.hash = streamHash;
 if (isShowcaseScene(scene)) {
 for (const name of ['world', 'showcase', 'sky', 'daylight', 'ground', 'facades', 'contact', 'river']) {
 dest.searchParams.set(name, '1');
@@ -7885,7 +7889,7 @@ return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isShowcaseScene,
 };
 m[30]=()=>{
 
-const {terrainY}=load(49);
+const {terrainY}=load(51);
 
 const FACADE_ATTR_SCALE = 8192;
 
@@ -8339,10 +8343,10 @@ m[33]=()=>{
 const {duskAirGLSL}=load(32);
 const {terrainControlShaders}=load(15);
 const {worldTileHeightAt}=load(1);
-const {sampleIndexedVegetationFootprint}=load(41);
-const {VEGETATION_TEMPLATES}=load(44);
+const {sampleIndexedVegetationFootprint}=load(43);
+const {VEGETATION_TEMPLATES}=load(46);
 
-const {selectBiomeGrove}=load(37);
+const {selectBiomeGrove}=load(38);
 const {groveWindVertexGLSL}=load(34);
 const {CLOUD_SHADE_PERIOD, cloudShadeGLSL}=load(31);
 
@@ -8360,7 +8364,7 @@ value=Math.imul(value^(value>>>15),0x846ca68b);
 return ((value^(value>>>16))>>>0)/0x100000000;
 }
 
-function buildStreamedGrove(seed, tile) {
+function buildStreamedGrove(seed, tile, excludePoint = null) {
 const {vertexOrigin:[tx,tz]}=tile;
 const records=[];
 for (let i=0;i<placementGrid.length;i++){
@@ -8368,6 +8372,7 @@ const [gx,gz]=placementGrid[i];
 const x=(gx+2*Math.floor(random(seed,tx,tz,i*4)*3)-2)/32;
 const z=(gz+2*Math.floor(random(seed,tx,tz,i*4+1)*3)-2)/32;
 if(worldTileHeightAt(seed,tx+x,tz+z)<.16)continue;
+if(excludePoint && excludePoint(tx+x,tz+z))continue;
 let dry=true;
 for(let dz=-2;dz<=2&&dry;dz++)for(let dx=-2;dx<=2&&dry;dx++)
 dry=worldTileHeightAt(seed,tx+x+dx/32,tz+z+dz/32)>.10;
@@ -8420,7 +8425,7 @@ void main(){
   color=vec4(mix(albedo*light,vec3(.37,.54,.62),fog),1.);
 }`;
 
-function createStreamedForest(gl, seed, origin, dusk = null, atmosphericDepth = false, biomeAware = false, wind = false, cloudShade = false) {
+function createStreamedForest(gl, seed, origin, dusk = null, atmosphericDepth = false, biomeAware = false, wind = false, cloudShade = false, excludePoint = null) {
 if (cloudShade && (dusk || wind)) throw new RangeError('Forest cloud shade requires static daylight');
 let forestVertex = wind ? vertex
 .replace('uniform bool trunk;', 'uniform bool trunk;\n' + groveWindVertexGLSL)
@@ -8510,7 +8515,7 @@ if(gl.getError()!==gl.NO_ERROR)throw new Error('Streamed forest setup failed');
 const u=Object.fromEntries(['eye','lookAt','aspect','forestAnchor','trunk',...(wind?['windPhase']:[]),...(dusk?['streamSun','streamSunColor','streamAmbient','streamFog']:[])].map(name=>[name,gl.getUniformLocation(program,name)]));
 return {
 prepare(tile){
-const grove=buildStreamedGrove(seed,tile);
+const grove=buildStreamedGrove(seed,tile,excludePoint);
 return biomeAware ? selectBiomeGrove(seed,...tile.vertexOrigin,grove) : grove;
 },
 publish(tiles){
@@ -8651,6 +8656,617 @@ vec3 applyGroveWind(vec3 tv,vec4 rt,vec4 sh,float fd,bool isTrunk){
 return {GROVE_WIND_PERIOD,GROVE_WIND_SPEED,createGroveWindClock,evaluateGroveWind,groveWindVertexGLSL};
 };
 m[35]=()=>{
+
+const {terrainY}=load(51);
+
+const STREAMED_RIVER_MODEL = Object.freeze({
+kind: 'bounded-corridor-carved-river-valley',
+researchReference: 'Génevaux et al. (SIGGRAPH 2013, https://doi.org/10.1145/2461912.2461996) — channel graph first, bounded carving principle only',
+stations: 96,
+crossVertices: 5,
+idleLoopWhenSettled: false,
+});
+
+function riverHash(seed, index) {
+let n = (seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0;
+n = Math.imul(n ^ (n >>> 16), 0x7feb352d) >>> 0;
+n = Math.imul(n ^ (n >>> 15), 0x846ca68b) >>> 0;
+return (((n ^ (n >>> 16)) >>> 0) / 0xffffffff) * 2 - 1;
+}
+
+function clamp(v, lo, hi) {
+return Math.min(hi, Math.max(lo, v));
+}
+
+function smoothstep(edge0, edge1, x) {
+const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+return t * t * (3 - 2 * t);
+}
+
+function evalCatmullRom(points, u) {
+const n = points.length - 1;
+const scaled = clamp(u, 0, 1) * n;
+const seg = Math.min(n - 1, Math.floor(scaled));
+const t = scaled - seg;
+const p0 = points[Math.max(0, seg - 1)];
+const p1 = points[seg];
+const p2 = points[Math.min(n, seg + 1)];
+const p3 = points[Math.min(n, seg + 2)];
+const t2 = t * t;
+const t3 = t2 * t;
+const x = 0.5 * (
+(2 * p1[0])
++ (-p0[0] + p2[0]) * t
++ (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
++ (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3
+);
+const z = 0.5 * (
+(2 * p1[1])
++ (-p0[1] + p2[1]) * t
++ (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
++ (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3
+);
+return [x, z];
+}
+
+function createStreamedRiverCorridor(seed, origin, sampleBaseHeight) {
+if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+throw new RangeError('seed must be an unsigned 32-bit integer');
+}
+if (!Array.isArray(origin) || origin.length !== 2 || !Number.isInteger(origin[0]) || !Number.isInteger(origin[1])) {
+throw new RangeError('origin must be an integer [originX, originZ] pair');
+}
+if (typeof sampleBaseHeight !== 'function') {
+throw new TypeError('sampleBaseHeight function is required');
+}
+
+const [ox, oz] = origin;
+const jitter = (idx, scale) => riverHash(seed ^ 0x52495652, idx) * scale;
+
+const control = [
+[0.34 + jitter(0, 0.025), -0.44 + jitter(1, 0.02)],
+[0.37 + jitter(2, 0.02), -0.14 + jitter(3, 0.02)],
+[0.39 + jitter(4, 0.02), 0.16 + jitter(5, 0.02)],
+[0.48 + jitter(6, 0.025), 0.48 + jitter(7, 0.02)],
+[0.78 + jitter(8, 0.02), 0.64 + jitter(9, 0.02)],
+[1.12 + jitter(10, 0.02), 0.64 + jitter(11, 0.02)],
+[1.46, 0.63],
+];
+
+const count = STREAMED_RIVER_MODEL.stations;
+const rawPts = [];
+for (let i = 0; i <= count; i++) {
+rawPts.push(evalCatmullRom(control, i / count));
+}
+
+const cumLen = new Float64Array(count + 1);
+for (let i = 1; i <= count; i++) {
+cumLen[i] = cumLen[i - 1] + Math.hypot(rawPts[i][0] - rawPts[i - 1][0], rawPts[i][1] - rawPts[i - 1][1]);
+}
+const totalLength = cumLen[count];
+
+const xs = new Float64Array(count + 1);
+const zs = new Float64Array(count + 1);
+const txs = new Float64Array(count + 1);
+const tzs = new Float64Array(count + 1);
+const waterHalfWidth = new Float64Array(count + 1);
+const bedHalfWidth = new Float64Array(count + 1);
+const supportRadius = new Float64Array(count + 1);
+const bankCeiling = new Float64Array(count + 1);
+const sVals = new Float64Array(count + 1);
+
+for (let i = 0; i <= count; i++) {
+const s = i / count;
+sVals[i] = s;
+const targetDist = s * totalLength;
+let seg = 0;
+while (seg < count - 1 && cumLen[seg + 1] < targetDist) seg++;
+const segLen = Math.max(1e-9, cumLen[seg + 1] - cumLen[seg]);
+const frac = clamp((targetDist - cumLen[seg]) / segLen, 0, 1);
+xs[i] = rawPts[seg][0] + (rawPts[seg + 1][0] - rawPts[seg][0]) * frac;
+zs[i] = rawPts[seg][1] + (rawPts[seg + 1][1] - rawPts[seg][1]) * frac;
+}
+
+for (let i = 0; i <= count; i++) {
+const prev = Math.max(0, i - 1);
+const next = Math.min(count, i + 1);
+const dx = xs[next] - xs[prev];
+const dz = zs[next] - zs[prev];
+const len = Math.hypot(dx, dz) || 1;
+txs[i] = dx / len;
+tzs[i] = dz / len;
+
+const s = sVals[i];
+const w = 0.044 + 0.028 * smoothstep(0.0, 1.0, s);
+waterHalfWidth[i] = w;
+bedHalfWidth[i] = w + 0.024;
+supportRadius[i] = bedHalfWidth[i] + 0.095 + 0.025 * s;
+}
+
+for (let i = 0; i <= count; i++) {
+const nx = -tzs[i];
+const nz = txs[i];
+const rOuter = supportRadius[i];
+const rMid = bedHalfWidth[i] + 0.045;
+let minBank = Infinity;
+for (const side of [-1, 1]) {
+for (const dist of [rMid, rOuter]) {
+const h = sampleBaseHeight(seed, ox + xs[i] + nx * side * dist, oz + zs[i] + nz * side * dist);
+if (h < minBank) minBank = h;
+}
+}
+bankCeiling[i] = minBank;
+}
+
+const freeboard = 0.045;
+const outletWaterH = 0.004;
+const waterH = new Float64Array(count + 1);
+const bedH = new Float64Array(count + 1);
+
+const headCap = Math.min(0.24, Math.max(0.08, bankCeiling[0] - freeboard));
+for (let i = 0; i <= count; i++) {
+const s = sVals[i];
+const ideal = headCap * (1 - s) * (1 - 0.15 * s) + outletWaterH * s;
+const bankLimit = bankCeiling[i] > 0.02 ? bankCeiling[i] - freeboard : outletWaterH;
+waterH[i] = Math.min(ideal, Math.max(outletWaterH, bankLimit));
+}
+waterH[count] = outletWaterH;
+
+for (let i = 1; i <= count; i++) {
+const maxNext = Math.max(outletWaterH, waterH[i - 1] - 0.0004);
+if (waterH[i] > maxNext) waterH[i] = maxNext;
+}
+for (let pass = 0; pass < 3; pass++) {
+for (let i = 1; i < count; i++) {
+const avg = 0.5 * (waterH[i - 1] + waterH[i + 1]);
+if (avg < waterH[i]) waterH[i] = Math.max(outletWaterH, avg);
+}
+for (let i = 1; i <= count; i++) {
+if (waterH[i] > waterH[i - 1]) waterH[i] = waterH[i - 1];
+}
+}
+
+for (let i = 0; i <= count; i++) {
+const s = sVals[i];
+const channelDepth = 0.052 + 0.012 * s;
+bedH[i] = Math.max(0.0, waterH[i] - channelDepth);
+}
+
+let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+for (let i = 0; i <= count; i++) {
+const r = supportRadius[i] + 0.02;
+if (xs[i] - r < minX) minX = xs[i] - r;
+if (xs[i] + r > maxX) maxX = xs[i] + r;
+if (zs[i] - r < minZ) minZ = zs[i] - r;
+if (zs[i] + r > maxZ) maxZ = zs[i] + r;
+}
+
+const crossedEdges = [];
+for (let i = 1; i <= count; i++) {
+const prevTx = Math.floor(xs[i - 1]);
+const currTx = Math.floor(xs[i]);
+if (prevTx !== currTx) {
+crossedEdges.push({ axis: 'x', value: Math.max(prevTx, currTx), s: (sVals[i - 1] + sVals[i]) * 0.5 });
+}
+const prevTz = Math.floor(zs[i - 1]);
+const currTz = Math.floor(zs[i]);
+if (prevTz !== currTz) {
+crossedEdges.push({ axis: 'z', value: Math.max(prevTz, currTz), s: (sVals[i - 1] + sVals[i]) * 0.5 });
+}
+}
+
+return Object.freeze({
+seed,
+origin: Object.freeze([ox, oz]),
+count,
+totalLength,
+xs,
+zs,
+txs,
+tzs,
+sVals,
+waterHalfWidth,
+bedHalfWidth,
+supportRadius,
+bankCeiling,
+waterH,
+bedH,
+bounds: Object.freeze({ minX, maxX, minZ, maxZ }),
+crossedEdges: Object.freeze(crossedEdges),
+});
+}
+
+function evaluateRiverCorridor(corridor, wx, wz) {
+const lx = wx - corridor.origin[0];
+const lz = wz - corridor.origin[1];
+const b = corridor.bounds;
+if (lx < b.minX || lx > b.maxX || lz < b.minZ || lz > b.maxZ) return null;
+
+const { count, xs, zs, sVals, waterHalfWidth, bedHalfWidth, supportRadius, waterH, bedH } = corridor;
+let bestDistSq = Infinity;
+let bestSeg = 0;
+let bestT = 0;
+
+for (let i = 0; i < count; i++) {
+const ax = xs[i], az = zs[i];
+const abx = xs[i + 1] - ax;
+const abz = zs[i + 1] - az;
+const abLenSq = abx * abx + abz * abz;
+const t = abLenSq > 1e-12 ? clamp(((lx - ax) * abx + (lz - az) * abz) / abLenSq, 0, 1) : 0;
+const px = ax + abx * t;
+const pz = az + abz * t;
+const dx = lx - px;
+const dz = lz - pz;
+const dSq = dx * dx + dz * dz;
+if (dSq < bestDistSq) {
+bestDistSq = dSq;
+bestSeg = i;
+bestT = t;
+}
+}
+
+const dist = Math.sqrt(bestDistSq);
+const lerp = arr => arr[bestSeg] + (arr[bestSeg + 1] - arr[bestSeg]) * bestT;
+const r = lerp(supportRadius);
+if (dist >= r) return null;
+
+return {
+s: lerp(sVals),
+dist,
+waterHalfWidth: lerp(waterHalfWidth),
+bedHalfWidth: lerp(bedHalfWidth),
+supportRadius: r,
+waterH: lerp(waterH),
+bedH: lerp(bedH),
+};
+}
+
+function carveRiverHeight(corridor, wx, wz, baseH) {
+const hit = evaluateRiverCorridor(corridor, wx, wz);
+if (!hit) return baseH;
+
+const headFade = smoothstep(0.0, 0.055, hit.s);
+const wallT = hit.dist <= hit.bedHalfWidth
+? 1
+: 1 - smoothstep(hit.bedHalfWidth, hit.supportRadius, hit.dist);
+const weight = wallT * headFade;
+if (weight <= 0) return baseH;
+
+const targetH = hit.bedH;
+if (baseH <= targetH) return baseH;
+return baseH + (targetH - baseH) * weight;
+}
+
+function isInsideRiverChannel(corridor, wx, wz) {
+const hit = evaluateRiverCorridor(corridor, wx, wz);
+if (!hit) return false;
+return hit.dist < hit.bedHalfWidth + 0.045;
+}
+
+function tileIntersectsRiver(corridor, tx, tz) {
+const lx0 = tx - corridor.origin[0];
+const lz0 = tz - corridor.origin[1];
+const b = corridor.bounds;
+return !(lx0 + 1 < b.minX || lx0 > b.maxX || lz0 + 1 < b.minZ || lz0 > b.maxZ);
+}
+
+function buildRiverTileWaterMesh(corridor, tx, tz) {
+if (!tileIntersectsRiver(corridor, tx, tz)) return null;
+
+const { count, origin, xs, zs, txs, tzs, sVals, waterHalfWidth, waterH, bedH } = corridor;
+const [ox, oz] = origin;
+const tileLx = tx - ox;
+const tileLz = tz - oz;
+
+const startStation = 6;
+const activeSegments = [];
+for (let i = startStation; i < count; i++) {
+const mx = 0.5 * (xs[i] + xs[i + 1]);
+const mz = 0.5 * (zs[i] + zs[i + 1]);
+if (mx >= tileLx && mx < tileLx + 1 && mz >= tileLz && mz < tileLz + 1) {
+activeSegments.push(i);
+}
+}
+if (!activeSegments.length) return null;
+
+const acrossOffsets = [-1.0, -0.5, 0.0, 0.5, 1.0];
+const cols = acrossOffsets.length;
+const stationSet = new Set();
+for (const seg of activeSegments) {
+stationSet.add(seg);
+stationSet.add(seg + 1);
+}
+const stationList = Array.from(stationSet).sort((a, b) => a - b);
+const stationToRow = new Map(stationList.map((st, idx) => [st, idx]));
+
+const vertices = new Float32Array(stationList.length * cols * 6);
+let v = 0;
+for (const st of stationList) {
+const nx = -tzs[st];
+const nz = txs[st];
+const s = sVals[st];
+const headWidthFade = 0.35 + 0.65 * smoothstep(0.06, 0.12, s);
+const hw = (waterHalfWidth[st] + 0.008) * headWidthFade;
+const outletLift = 0.0025 * (1 - 0.55 * smoothstep(0.88, 1.0, s));
+const wy = terrainY(waterH[st]) + outletLift;
+const depth = Math.max(0.002, waterH[st] - bedH[st]);
+for (let c = 0; c < cols; c++) {
+const across = acrossOffsets[c];
+const lx = xs[st] + nx * hw * across - tileLx;
+const lz = zs[st] + nz * hw * across - tileLz;
+const edgeTuck = Math.abs(across) > 0.9 ? -0.0015 : 0;
+vertices[v++] = lx;
+vertices[v++] = wy + edgeTuck;
+vertices[v++] = lz;
+vertices[v++] = s;
+vertices[v++] = across;
+vertices[v++] = depth;
+}
+}
+
+const indices = new Uint16Array(activeSegments.length * (cols - 1) * 6);
+let idx = 0;
+for (const seg of activeSegments) {
+const r0 = stationToRow.get(seg);
+const r1 = stationToRow.get(seg + 1);
+for (let c = 0; c < cols - 1; c++) {
+const a = r0 * cols + c;
+const b = r1 * cols + c;
+indices[idx++] = a;
+indices[idx++] = b;
+indices[idx++] = a + 1;
+indices[idx++] = a + 1;
+indices[idx++] = b;
+indices[idx++] = b + 1;
+}
+}
+
+return Object.freeze({
+tx,
+tz,
+origin: Object.freeze([tx, tz]),
+vertices,
+indices,
+triangles: indices.length / 3,
+vertexBytes: vertices.byteLength,
+indexBytes: indices.byteLength,
+});
+}
+
+
+function riverShaders(atmosphericDepth = false) {
+const vertex = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 pos;
+layout(location=1) in vec3 flow;
+uniform vec3 eye;
+uniform vec3 lookAt;
+uniform float aspect;
+uniform vec2 riverAnchor;
+out vec3 point;
+out vec3 flowInfo;
+out float depth;
+void main() {
+  vec3 worldPos = pos + vec3(riverAnchor.x, 0., riverAnchor.y);
+  vec3 d = normalize(lookAt - eye);
+  vec3 r = normalize(cross(d, vec3(0., 1., 0.)));
+  vec3 u = cross(r, d);
+  vec3 delta = worldPos - eye;
+  vec3 cam = vec3(dot(delta, r), dot(delta, u), dot(delta, d));
+  float size = 1.9 * min(1., aspect);
+  gl_Position = vec4(cam.x * size / aspect, cam.y * size, cam.z * 1.02531646 - .20253165, cam.z);
+  point = worldPos;
+  flowInfo = flow;
+  depth = cam.z;
+}`;
+
+const fogBlock = atmosphericDepth
+? `
+  vec3 ray = point - eye;
+  float travel = length(ray);
+  float lowerDensity = exp(-2.25 * max(0., mix(eye.y, point.y, .25)));
+  float upperDensity = exp(-2.25 * max(0., mix(eye.y, point.y, .75)));
+  float density = .16 + .46 * (lowerDensity + upperDensity);
+  float opticalDepth = max(travel - .95, 0.) * density;
+  float amount = min(.59, 1. - exp(-opticalDepth));
+  float facing = max(0., dot(ray / max(travel, .001), vec3(-.786, .168, .595)));
+  vec3 airTint = mix(vec3(.39, .56, .65), vec3(.68, .64, .56), facing * facing);
+  color = vec4(mix(result, airTint, amount), 1.);
+`
+: `
+  float rayLength = max(length(point - eye) - .55, 0.);
+  float midpointHeight = max((eye.y + point.y) * .5, 0.);
+  float opticalDepth = rayLength * .65 * exp(-1.7 * midpointHeight);
+  float amount = min(.72, 1. - exp(-opticalDepth));
+  color = vec4(mix(result, vec3(.37, .54, .62), amount), 1.);
+`;
+
+const fragment = `#version 300 es
+precision highp float;
+in vec3 point;
+in vec3 flowInfo;
+in float depth;
+uniform vec3 eye;
+out vec4 color;
+void main() {
+  float s = flowInfo.x;
+  float across = flowInfo.y;
+  float waterDepth = flowInfo.z;
+  float centerMask = 1. - across * across;
+  // Static world-space flow streaks aligned along the channel (s) and cross-section.
+  float streak = .5 + .5 * sin(s * 140. + sin(across * 9.) * 1.4);
+  float micro = .5 + .5 * sin(s * 290. - across * 14.);
+  vec3 shallowCol = vec3(.22, .47, .43);
+  vec3 deepCol = vec3(.10, .30, .38);
+  vec3 base = mix(shallowCol, deepCol, smoothstep(.015, .062, waterDepth) * (.45 + .55 * centerMask));
+  // Subtle sunlit water sheen & pale current filament down the thalweg.
+  vec3 viewDir = normalize(eye - point);
+  float fresnel = pow(1. - clamp(viewDir.y, 0., 1.), 3.);
+  vec3 skyReflect = vec3(.52, .68, .76);
+  vec3 result = mix(base, skyReflect, .18 + .32 * fresnel);
+  float currentGlint = smoothstep(.65, .98, streak * .65 + micro * .35) * centerMask * .14;
+  float bankFoam = smoothstep(.76, .98, abs(across)) * .16 * (1. - smoothstep(.88, 1., s));
+  result += vec3(.66, .79, .80) * (currentGlint + bankFoam);
+  float mouthFade = 1. - smoothstep(.89, .995, s);
+  ${fogBlock}
+  color.a = mouthFade;
+}`;
+
+return [vertex, fragment];
+}
+
+function createStreamedRiver(gl, corridor, atmosphericDepth = false) {
+const [vertex, fragment] = riverShaders(atmosphericDepth);
+const program = gl.createProgram();
+if (!program) throw new Error('Could not allocate streamed river program');
+try {
+for (const [kind, body] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+const shader = gl.createShader(kind);
+if (!shader) throw new Error('Could not allocate streamed river shader');
+try {
+gl.shaderSource(shader, body);
+gl.compileShader(shader);
+if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+gl.attachShader(program, shader);
+} finally {
+gl.deleteShader(shader);
+}
+}
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+} catch (e) {
+gl.deleteProgram(program);
+throw e;
+}
+
+const u = Object.fromEntries(
+['eye', 'lookAt', 'aspect', 'riverAnchor'].map(k => [k, gl.getUniformLocation(program, k)]),
+);
+const vao = gl.createVertexArray();
+const vb = gl.createBuffer();
+const ib = gl.createBuffer();
+if (!vao || !vb || !ib) {
+if (!gl.isContextLost()) {
+if (vao) gl.deleteVertexArray(vao);
+if (vb) gl.deleteBuffer(vb);
+if (ib) gl.deleteBuffer(ib);
+gl.deleteProgram(program);
+}
+throw new Error('Could not allocate streamed river buffers');
+}
+
+gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+gl.enableVertexAttribArray(1);
+gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+gl.bindVertexArray(null);
+gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+let indexCount = 0;
+let riverTiles = 0;
+let riverBytes = 0;
+let riverUploads = 0;
+let riverDraws = 0;
+let closed = false;
+
+return {
+prepare(tile) {
+return buildRiverTileWaterMesh(corridor, tile.tx, tile.tz);
+},
+publish(visibleSlots) {
+if (closed || gl.isContextLost()) return;
+const parts = [];
+let totalVerts = 0;
+let totalIndices = 0;
+for (const slot of visibleSlots) {
+if (!slot.river) continue;
+parts.push(slot.river);
+totalVerts += slot.river.vertices.length / 6;
+totalIndices += slot.river.indices.length;
+}
+riverTiles = parts.length;
+if (!parts.length) {
+indexCount = 0;
+riverBytes = 0;
+return;
+}
+const [ox, oz] = corridor.origin;
+const verts = new Float32Array(totalVerts * 6);
+const inds = new Uint16Array(totalIndices);
+let vOff = 0;
+let iOff = 0;
+let baseVertex = 0;
+for (const part of parts) {
+const dx = part.origin[0] - ox;
+const dz = part.origin[1] - oz;
+const srcV = part.vertices;
+for (let k = 0; k < srcV.length; k += 6) {
+verts[vOff++] = srcV[k] + dx;
+verts[vOff++] = srcV[k + 1];
+verts[vOff++] = srcV[k + 2] + dz;
+verts[vOff++] = srcV[k + 3];
+verts[vOff++] = srcV[k + 4];
+verts[vOff++] = srcV[k + 5];
+}
+const srcI = part.indices;
+for (let k = 0; k < srcI.length; k++) {
+inds[iOff++] = srcI[k] + baseVertex;
+}
+baseVertex += srcV.length / 6;
+}
+gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, inds, gl.STATIC_DRAW);
+gl.bindVertexArray(null);
+gl.bindBuffer(gl.ARRAY_BUFFER, null);
+indexCount = totalIndices;
+riverBytes = verts.byteLength + inds.byteLength;
+riverUploads += 1;
+},
+draw(anchor, eye, lookAt, aspect) {
+riverDraws = 0;
+if (closed || gl.isContextLost() || !indexCount) return;
+const [ox, oz] = corridor.origin;
+gl.useProgram(program);
+gl.uniform3fv(u.eye, eye);
+gl.uniform3fv(u.lookAt, lookAt);
+gl.uniform1f(u.aspect, aspect);
+gl.uniform2f(u.riverAnchor, ox - anchor[0], oz - anchor[1]);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+gl.bindVertexArray(vao);
+gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0);
+gl.bindVertexArray(null);
+gl.disable(gl.BLEND);
+riverDraws = 1;
+},
+stats: () => ({
+riverTiles,
+riverTriangles: indexCount / 3,
+riverDraws,
+riverBytes,
+riverUploads,
+}),
+dispose() {
+if (closed) return;
+closed = true;
+if (!gl.isContextLost()) {
+gl.deleteVertexArray(vao);
+gl.deleteBuffer(vb);
+gl.deleteBuffer(ib);
+gl.deleteProgram(program);
+}
+},
+};
+}
+return {STREAMED_RIVER_MODEL,createStreamedRiverCorridor,evaluateRiverCorridor,carveRiverHeight,isInsideRiverChannel,tileIntersectsRiver,buildRiverTileWaterMesh,createStreamedRiver};
+};
+m[36]=()=>{
 const STREAM_ENDURANCE_PLAN=Object.freeze({
 id:'PRISM-QA-STREAM-V1',warmupMs:10000,measureMs:300000,windowMs:30000,
 minIntervals:120,maxIntervals:65536,maxLegs:4096,
@@ -8749,8 +9365,8 @@ report:()=>report,
 }
 return {STREAM_ENDURANCE_PLAN,selectStreamingEndurance,createStreamingEnduranceDriver};
 };
-m[36]=()=>{
-const {coastalViewRay,createTerrainPicker}=load(38);
+m[37]=()=>{
+const {coastalViewRay,createTerrainPicker}=load(39);
 
 function makeTerrainTapTracker(slop=7){
 const active=new Map();
@@ -8827,7 +9443,7 @@ return { reset(){lastTerrain=undefined;pick=undefined;taps.reset();if(armed)labe
 }
 return {makeTerrainTapTracker,attachTerrainInspector};
 };
-m[37]=()=>{
+m[38]=()=>{
 function terrainMoistureCorners(seed, x, z) {
 const cellX = Math.floor(x / 2), cellZ = Math.floor(z / 2);
 function corner(cx, cz) {
@@ -8868,7 +9484,7 @@ return Float32Array.from(selected);
 }
 return {terrainMoistureCorners,wetnessAtRoot,selectBiomeGrove};
 };
-m[38]=()=>{
+m[39]=()=>{
 const eps=1e-10;
 const finite3=v=>v?.length===3&&Number.isFinite(v[0])&&Number.isFinite(v[1])&&Number.isFinite(v[2]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -8933,7 +9549,43 @@ return hit;
 }
 return {coastalViewRay,createTerrainPicker};
 };
-m[39]=()=>{
+m[40]=()=>{
+const profiles = new Map();
+const scenes = new Map();
+for (const [hash, profile, scene] of [
+['#adaptive-lod', {adaptive:true,haze:false}],
+['#haze', {adaptive:false,haze:true}],
+['#large-world', {adaptive:true,haze:true,large:true}],
+['#large-world+compact', {adaptive:true,haze:true,large:true,compact:true}],
+['#large-world+compact+shallows', {adaptive:true,haze:true,large:true,compact:true,shallows:true}],
+['#large-world+compact+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,shallows:true,waterHorizonFade:true}],
+['#large-world+compact+forest', {adaptive:true,haze:true,large:true,compact:true,forest:true}],
+['#large-world+compact+material', {adaptive:true,haze:true,large:true,compact:true,material:true}],
+['#large-world+compact+ridges', {adaptive:true,haze:true,large:true,compact:true,ridges:true}],
+['#large-world+compact+ridges+material', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true}, 'stream-ridges'],
+['#large-world+compact+ridges+material+strata', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,strata:true}],
+['#large-world+compact+ridges+material+air', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true}],
+['#large-world+compact+ridges+material+air+forest', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true}, 'stream-wooded'],
+['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true}, 'stream-ridges-coast'],
+['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon+foam', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true,shorelineFoam:true}, 'stream-surf-inlets'],
+['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon+river', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true,river:true}, 'stream-river-valley'],
+['#large-world+compact+ridges+material+alpine', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,alpine:true}, 'stream-alpine'],
+['#large-world+compact+ridges+material+air+forest+dusk', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,dusk:true}, 'stream-wooded-dusk'],
+['#large-world+compact+ridges+material+air+forest+biomes', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true}, 'stream-biomes'],
+['#large-world+compact+ridges+material+air+forest+biomes+clouds', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true,clouds:true}, 'stream-cloud-shade'],
+['#large-world+compact+ridges+material+air+forest+biomes+wind', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true,wind:true}, 'stream-windy-groves'],
+['#adaptive-lod+haze', {adaptive:true,haze:true}, 'stream-haze'],
+]) {
+profiles.set(hash, Object.freeze(profile));
+if (scene) scenes.set(scene, hash);
+}
+
+const terrainProfileForHash = hash => profiles.get(hash);
+
+const streamingSceneHash = scene => scenes.get(scene);
+return {terrainProfileForHash,streamingSceneHash};
+};
+m[41]=()=>{
 function createTerrainResidency({ createTile, retireTile, selectVariant = null }) {
 if (typeof createTile !== 'function' || typeof retireTile !== 'function')
 throw new TypeError('Tile lifecycle callbacks are required');
@@ -9018,7 +9670,7 @@ sweep();
 }
 return {createTerrainResidency};
 };
-m[40]=()=>{
+m[42]=()=>{
 
 const TERRAIN_STREAM_VIEW_MODEL = Object.freeze({
 kind: 'continuous-resident-window-terrain-view',
@@ -9217,9 +9869,9 @@ return `${clamp(focus[0], x - 1, x + 1)},${clamp(focus[1], z - 1, z + 1)}`;
 }
 return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView,createTerrainLodFocus};
 };
-m[41]=()=>{
-const {VEGETATION_STRIDE}=load(42);
-const {VEGETATION_TEMPLATES}=load(44);
+m[43]=()=>{
+const {VEGETATION_STRIDE}=load(44);
+const {VEGETATION_TEMPLATES}=load(46);
 
 const CLEARANCE = 1e-6; // Float32 transform/readback tolerance in scene units.
 const cross = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
@@ -9344,8 +9996,8 @@ return { records, groups: packet.groups };
 }
 return {sampleIndexedVegetationFootprint,createVegetationGroundSampler,groundVegetationPacket};
 };
-m[42]=()=>{
-const {heightAt, terrainY}=load(49);
+m[44]=()=>{
+const {heightAt, terrainY}=load(51);
 
 const VEGETATION_LIMIT = 256;
 const VEGETATION_STRIDE = 9;
@@ -9407,7 +10059,7 @@ return { records, groups: groups.filter(group => group.count > 0) };
 }
 return {VEGETATION_LIMIT,VEGETATION_STRIDE,createVegetationLayout,createVegetationPacket};
 };
-m[43]=()=>{
+m[45]=()=>{
 const {createRenderer}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -9416,10 +10068,10 @@ getAtmospherePreset,}=load(16);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
 getDaylightPreset,}=load(21);
-const {VEGETATION_STRIDE}=load(42);
-const {VEGETATION_TEMPLATES}=load(44);
-const {groundVegetationPacket}=load(41);
-const {createVegetationPacket}=load(42);
+const {VEGETATION_STRIDE}=load(44);
+const {VEGETATION_TEMPLATES}=load(46);
+const {groundVegetationPacket}=load(43);
+const {createVegetationPacket}=load(44);
 
 const VEGETATION_WIND_MODEL = Object.freeze({
 kind: 'height-weighted-vertex-sway',
@@ -9813,7 +10465,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {groundVegetationPacket,createVegetationPacket,VEGETATION_WIND_MODEL,normalizeVegetationWind,createVegetationRenderer};
 };
-m[44]=()=>{
+m[46]=()=>{
 function radial(sides, rings, phase = 0) {
 const values = [], indices = [];
 const rows = rings.map(([y, radius], ring) => {
@@ -9844,7 +10496,7 @@ broadleaf: radial(8, [[0.26, 0], [0.50, 0.95], [0.72, 1], [0.92, 0.57], [1, 0]],
 });
 return {VEGETATION_TEMPLATES};
 };
-m[45]=()=>{
+m[47]=()=>{
 const {controlShaders}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -10515,7 +11167,7 @@ dispose,
 }
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
-m[46]=()=>{
+m[48]=()=>{
 const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(29);
 
 const form = document.getElementById('preset');
@@ -10715,8 +11367,8 @@ checkUpdate.disabled = false;
 }
 return {};
 };
-m[47]=()=>{
-const {terrainY}=load(49);
+m[49]=()=>{
+const {terrainY}=load(51);
 
 function addSettlementControl(terrain, props) {
 const vertices = [...terrain.vertices], indices = [...terrain.indices];
@@ -10761,12 +11413,16 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 }
 return {addSettlementControl};
 };
-m[48]=()=>{
-const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(35);
+m[50]=()=>{
+const {terrainProfileForHash}=load(40);
+const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(36);
 const {createRidgedUplandSampler, createWorldTerrainTile}=load(1);
 const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
-const {createTerrainStreamView, createTerrainLodFocus}=load(40);
+const {createTerrainStreamView, createTerrainLodFocus}=load(42);
 const {createGroveWindClock}=load(34);
+const {carveRiverHeight,
+createStreamedRiverCorridor,
+isInsideRiverChannel,}=load(35);
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -10776,33 +11432,18 @@ const reducedQuery = typeof matchMedia === 'function'
 ? matchMedia('(prefers-reduced-motion: reduce)')
 : { matches: false, addEventListener() {} };
 const streamView = createTerrainStreamView({ limit: 64 });
-const terrainMode = new Map([
-['#adaptive-lod', {adaptive:true,haze:false}],
-['#haze', {adaptive:false,haze:true}],
-['#large-world', {adaptive:true,haze:true,large:true}],
-['#large-world+compact', {adaptive:true,haze:true,large:true,compact:true}],
-['#large-world+compact+shallows', {adaptive:true,haze:true,large:true,compact:true,shallows:true}],
-['#large-world+compact+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,shallows:true,waterHorizonFade:true}],
-['#large-world+compact+forest', {adaptive:true,haze:true,large:true,compact:true,forest:true}],
-['#large-world+compact+material', {adaptive:true,haze:true,large:true,compact:true,material:true}],
-['#large-world+compact+ridges', {adaptive:true,haze:true,large:true,compact:true,ridges:true}],
-['#large-world+compact+ridges+material', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true}],
-['#large-world+compact+ridges+material+strata', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,strata:true}],
-['#large-world+compact+ridges+material+air', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true}],
-['#large-world+compact+ridges+material+air+forest', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true}],
-['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true}],
-['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon+foam', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true,shorelineFoam:true}],
-['#large-world+compact+ridges+material+alpine', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,alpine:true}],
-['#large-world+compact+ridges+material+air+forest+dusk', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,dusk:true}],
-['#large-world+compact+ridges+material+air+forest+biomes', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true}],
-['#large-world+compact+ridges+material+air+forest+biomes+clouds', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true,clouds:true}],
-['#large-world+compact+ridges+material+air+forest+biomes+wind', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true,wind:true}],
-['#adaptive-lod+haze', {adaptive:true,haze:true}],
-]).get(location.hash);
+const terrainMode = terrainProfileForHash(location.hash);
 const groveWind = terrainMode?.wind === true ? createGroveWindClock() : null;
 const largeWorld = terrainMode?.large === true;
 const compactWorld = terrainMode?.compact === true;
 const [originX,originZ] = largeWorld ? [16777216,-16777216] : [0,0];
+const riverCorridor = terrainMode?.river === true
+? createStreamedRiverCorridor(
+seed,
+[originX, originZ],
+(s, wx, wz) => createRidgedUplandSampler(s, Math.floor(wx), Math.floor(wz))(s, wx, wz),
+)
+: null;
 const adaptiveLod = terrainMode?.adaptive ? createTerrainLodFocus() : null;
 function requestTerrain(center, view = null) {
 return renderer.request(center[0]+originX, center[1]+originZ, adaptiveLod?.plan(center, view));
@@ -10911,6 +11552,13 @@ canvas.dataset.forestDraws = String(stats.forestDraws);
 canvas.dataset.forestBytes = String(stats.forestBytes);
 canvas.dataset.forestUploads = String(stats.forestUploads);
 }
+if (riverCorridor) {
+canvas.dataset.riverTiles = String(stats.riverTiles);
+canvas.dataset.riverTriangles = String(stats.riverTriangles);
+canvas.dataset.riverDraws = String(stats.riverDraws);
+canvas.dataset.riverBytes = String(stats.riverBytes);
+canvas.dataset.riverUploads = String(stats.riverUploads);
+}
 if (adaptiveLod) {
 canvas.dataset.fineTiles = String(stats.fineTiles);
 canvas.dataset.drawnTriangles = String(stats.drawnTriangles);
@@ -10962,11 +11610,17 @@ setStatus(e instanceof Error ? e.message : String(e));
 function start() {
 try {
 renderer = createTerrainWindowRenderer(canvas, {
-buildMesh: ({ x, z, variant }) => createWorldTerrainTile(seed, x, z, {
+buildMesh: ({ x, z, variant }) => {
+const baseSampler = terrainMode?.ridges ? createRidgedUplandSampler(seed, x, z) : undefined;
+const sampleHeight = riverCorridor && baseSampler
+? (s, wx, wz) => carveRiverHeight(riverCorridor, wx, wz, baseSampler(s, wx, wz))
+: baseSampler;
+return createWorldTerrainTile(seed, x, z, {
 localCoordinates: largeWorld,
 lod: variant,
-sampleHeight: terrainMode?.ridges ? createRidgedUplandSampler(seed, x, z) : undefined,
-}),
+sampleHeight,
+});
+},
 localCoordinates: largeWorld,
 cullTiles: largeWorld,
 compactGrid: compactWorld,
@@ -10981,7 +11635,15 @@ waterHorizonFade: terrainMode?.waterHorizonFade === true,
 shorelineFoam: terrainMode?.shorelineFoam === true,
 inclinedStrata: terrainMode?.strata === true,
 alpine: terrainMode?.alpine === true,
-streamedForest: terrainMode?.forest ? {seed,origin:[originX,originZ],biomeAware:terrainMode.biomes===true,wind:terrainMode.wind===true,cloudShade:terrainMode.clouds===true} : null,
+streamedForest: terrainMode?.forest ? {
+seed,
+origin: [originX, originZ],
+biomeAware: terrainMode.biomes === true,
+wind: terrainMode.wind === true,
+cloudShade: terrainMode.clouds === true,
+excludePoint: riverCorridor ? (wx, wz) => isInsideRiverChannel(riverCorridor, wx, wz) : null,
+} : null,
+streamedRiver: riverCorridor ? { corridor: riverCorridor } : null,
 shareIndices: true,
 haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
@@ -11084,7 +11746,7 @@ type: 'module', updateViaCache: 'none'
 }
 return {};
 };
-m[49]=()=>{
+m[51]=()=>{
 function heightAt(seed, x, z) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
 throw new RangeError('seed must be an unsigned 32-bit integer');
@@ -11135,5 +11797,5 @@ return Math.max(0, elevation) * 0.62;
 }
 return {heightAt,terrainY};
 };
-const routes={"scene-lab.html":46,"terrain-stream.html":48};
+const routes={"scene-lab.html":48,"terrain-stream.html":50};
 await load(routes[new URL(location.href).pathname.split('/').pop()]??7);
