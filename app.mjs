@@ -363,7 +363,7 @@ return {CLOUD_SKY_MODEL,CLOUD_SKY_PRESETS,getCloudSkyPreset,normalizeCloudPhase,
 };
 m[1]=()=>{
 
-const {heightAt, terrainY}=load(52);
+const {heightAt, terrainY}=load(53);
 const {controlShaders}=load(15);
 
 const FINE_CELLS = 32;
@@ -2420,10 +2420,10 @@ return {createTerrainTrailRenderer};
 };
 m[5]=()=>{
 
-const {heightAt}=load(52);
+const {heightAt}=load(53);
 const {createTerrainMesh}=load(8);
 const {createSettlement}=load(13);
-const {createVegetationGroundSampler}=load(44);
+const {createVegetationGroundSampler}=load(45);
 
 const MAX_TRAIL_SEGMENTS = 32;
 const TRAIL_HALF_WIDTH = 0.010;
@@ -2931,14 +2931,15 @@ return {MAX_TRAIL_SEGMENTS,TRAIL_HALF_WIDTH,TRAIL_VERGE_FACTOR,TRAIL_MAX_AA,TRAI
 m[6]=()=>{
 const {duskAirGLSL}=load(32);
 const {getDaylightPreset}=load(21);
-const {createTerrainResidency}=load(42);
+const {createTerrainResidency}=load(43);
 const {terrainControlShaders}=load(15);
 const {createStreamedForest}=load(33);
 
-const {terrainMoistureCorners}=load(39);
+const {terrainMoistureCorners}=load(40);
 const {cloudShadeGLSL}=load(31);
 const {createStreamedRiver}=load(35);
-const {createStreamedTrail}=load(36);
+const {createStreamedTrail}=load(37);
+const {createStreamedTalus}=load(36);
 
 class TerrainAllocationError extends Error {}
 
@@ -3217,7 +3218,7 @@ return value < -1e-4*(1+magnitude);
 });
 }
 
-function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, streamedRiver=null, streamedTrail=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false, alpine=false, streamDusk=false, moistureBiome=false, cloudShade=false, shorelineFoam=false, biomeSeed=2026 }) {
+function createTerrainWindowRenderer(canvas, { buildMesh, shareIndices=false, selectVariant=null, haze=false, localCoordinates=false, cullTiles=false, compactGrid=false, weatheredMaterial=false, atmosphericDepth=false, streamedForest=null, streamedRiver=null, streamedTrail=null, streamedTalus=null, shallowWater=false, waterHorizonFade=false, inclinedStrata=false, alpine=false, streamDusk=false, moistureBiome=false, cloudShade=false, shorelineFoam=false, biomeSeed=2026 }) {
 if (streamedForest?.biomeAware && (!moistureBiome || streamedForest.seed !== biomeSeed)) throw new RangeError("Forest needs the matching moisture field");
 if (streamedForest?.wind && !streamedForest?.biomeAware) throw new RangeError('Streamed grove wind requires the moisture biome forest');
 if (streamedForest?.cloudShade && !cloudShade) throw new RangeError('Streamed forest cloud shade requires terrain cloud shade');
@@ -3227,6 +3228,7 @@ if (cloudShade && streamDusk) throw new RangeError('Cloud shade supports dayligh
 if (streamedForest && !localCoordinates) throw new RangeError('Streamed forest requires local coordinates');
 if (streamedRiver && !localCoordinates) throw new RangeError('Streamed river requires local coordinates');
 if (streamedTrail && !localCoordinates) throw new RangeError('Streamed trail requires local coordinates');
+if (streamedTalus && !localCoordinates) throw new RangeError('Streamed talus requires local coordinates');
 if (typeof buildMesh !== 'function') throw new TypeError('A tile mesh recipe is required');
 const gl = canvas.getContext('webgl2', { alpha:false, antialias:true, depth:true });
 if (!gl) throw new Error('WebGL 2 is unavailable');
@@ -3256,12 +3258,14 @@ gl.deleteProgram(program);
 throw e;
 }
 
-let forest, river, trail;
+let forest, river, trail, talus;
 try {
 if (streamedForest) forest=createStreamedForest(gl,streamedForest.seed,streamedForest.origin,dusk,atmosphericDepth,streamedForest.biomeAware===true,streamedForest.wind===true,streamedForest.cloudShade===true,streamedForest.excludePoint??null);
 if (streamedRiver) river=createStreamedRiver(gl,streamedRiver.corridor,atmosphericDepth);
 if (streamedTrail) trail=createStreamedTrail(gl,streamedTrail.corridor,atmosphericDepth);
+if (streamedTalus) talus=createStreamedTalus(gl,streamedTalus.seed,streamedTalus.origin);
 } catch (error) {
+talus?.dispose();
 trail?.dispose();
 river?.dispose();
 forest?.dispose();
@@ -3306,6 +3310,7 @@ const slot = {ownsIndex:!shared};
 if(forest)slot.grove=forest.prepare(mesh);
 if(river)slot.river=river.prepare(mesh);
 if(trail)slot.trail=trail.prepare(mesh);
+if(talus)slot.talus=talus.prepare(mesh);
 try {
 slot.vao = gl.createVertexArray();
 slot.vb = gl.createBuffer();
@@ -3369,6 +3374,7 @@ const work=pool.step(budget);
 if(forest&&work.changed)forest.publish(pool.visible());
 if(river&&work.changed)river.publish(pool.visible());
 if(trail&&work.changed)trail.publish(pool.visible());
+if(talus&&work.changed)talus.publish(pool.visible());
 return work;
 },
 draw(eye,lookAt,windPhase=0) {
@@ -3408,6 +3414,7 @@ gl.drawElements(gl.TRIANGLES,t.count,gl.UNSIGNED_SHORT,0);
 }
 river?.draw(anchor,e,t,aspect);
 trail?.draw(anchor,e,t,aspect);
+talus?.draw(anchor,e,t,aspect);
 forest?.draw(anchor,e,t,aspect,windPhase);
 gl.bindVertexArray(null);
 return !gl.isContextLost() && gl.getError()===gl.NO_ERROR;
@@ -3424,11 +3431,13 @@ fineTiles:pool.visible().filter(tile=>tile.variant==='fine').length,
 ...forest?.stats(),
 ...river?.stats(),
 ...trail?.stats(),
+...talus?.stats(),
 }),
 dispose() {
 if (closed) return;
 closed=true;
 pool.dispose();
+talus?.dispose();
 trail?.dispose();
 river?.dispose();
 forest?.dispose();
@@ -3447,7 +3456,7 @@ m[7]=async ()=>{
 const {createTerrainMesh}=load(8);
 const {createRenderer}=load(15);
 const {createSettlement}=load(13);
-const {addSettlementControl}=load(50);
+const {addSettlementControl}=load(51);
 const {seedFromSearch}=load(29);
 
 const canvas=document.querySelector('canvas'),status=document.querySelector('#status'),quality=document.querySelector('#quality'),settlementButton=document.querySelector('#settlement');
@@ -3460,7 +3469,7 @@ const shadowMode=!lightingLab&&!instances&&params.get('shadows')==='1';
 const composedWorld=!lightingLab&&!instances&&!shadowMode&&params.get('world')==='1';
 const compactGeometryOption=params.getAll('compactGeometry');
 const compactGeometry=composedWorld&&compactGeometryOption.length===1&&compactGeometryOption[0]==='1';
-const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(38)):null;
+const inspectorModule=composedWorld&&params.get('inspect')==='1'?await Promise.resolve(load(39)):null;
 let terrainInspector;
 const profilingMode=params.get('profile');
 const profilerModule=composedWorld&&(profilingMode==='1'||profilingMode==='endurance')?await Promise.resolve(load(18)):null;
@@ -3549,8 +3558,8 @@ const trailRendererModule=trailMode?await Promise.resolve(load(4)):null;
 const roofModule=roofMode?await Promise.resolve(load(3)):null;
 const instanceModule=instances?await Promise.resolve(load(24)):null;
 const shadowModule=shadowMode?await Promise.resolve(load(2)):null;
-const vegetationModule=vegetation?await Promise.resolve(load(46)):null;
-const waterModule=waterMode?await Promise.resolve(load(48)):null;
+const vegetationModule=vegetation?await Promise.resolve(load(47)):null;
+const waterModule=waterMode?await Promise.resolve(load(49)):null;
 const riverMode=(composedWorld||waterMode)&&params.get('river')==='1';
 const riverModule=riverMode?await Promise.resolve(load(28)):null;
 const contactMode=composedWorld&&params.get('contact')==='1';
@@ -4094,7 +4103,7 @@ setup();
 return {};
 };
 m[8]=()=>{
-const {heightAt, terrainY}=load(52);
+const {heightAt, terrainY}=load(53);
 
 function createTerrainMesh(seed, cells) {
 if (!Number.isInteger(cells) || cells < 2 || cells > 128) throw new RangeError('cells must be 2–128');
@@ -4373,7 +4382,7 @@ height:height+inset, rotationY:t.rotationY, palette:t.palette,
 return {roofDetails};
 };
 m[13]=()=>{
-const {heightAt, terrainY}=load(52);
+const {heightAt, terrainY}=load(53);
 
 const SETTLEMENT_GENERATOR_VERSION = 'coastal-settlement-v1';
 const PROP_LIMIT = 249;
@@ -5988,7 +5997,7 @@ return {createCoastalWorkloadProbe};
 };
 m[20]=()=>{
 
-const {heightAt}=load(52);
+const {heightAt}=load(53);
 
 const CONTACT_MASK_SIZE = 256;
 const CONTACT_SOFT_EDGE = 0.016;
@@ -7308,8 +7317,8 @@ return {OCEAN_HORIZON_UNIFORM_NAMES,SHARED_OCEAN_HORIZON_GLSL,injectOceanPerimet
 };
 m[28]=()=>{
 
-const {heightAt}=load(52);
-const {createVegetationGroundSampler}=load(44);
+const {heightAt}=load(53);
+const {createVegetationGroundSampler}=load(45);
 
 const MAX_RIVER_SEGMENTS = 32;
 const RIVER_GRID_CELLS = 96;
@@ -7769,7 +7778,7 @@ endsAtCoast: mouthY <= 0.008,
 return {MAX_RIVER_SEGMENTS,RIVER_GRID_CELLS,RIVER_MIN_LENGTH,RIVER_MIN_STEPS,RIVER_MIN_HEAD_ELEVATION,RIVER_HEAD_HALF_WIDTH,RIVER_MOUTH_HALF_WIDTH,RIVER_BANK_FACTOR,RIVER_CLEARANCE,RIVER_MODEL,RIVER_UNIFORM_NAMES,RIVER_GLSL,applyRiverUniforms,createTerrainRiver,evaluateRiverTriangleGrounding};
 };
 m[29]=()=>{
-const {streamingSceneHash}=load(41);
+const {streamingSceneHash}=load(42);
 
 const DEFAULT_SCENE_SEED = 2026;
 function parseSceneSeed(value) {
@@ -7795,6 +7804,7 @@ const scenes = Object.freeze([
 ['stream-wooded', 'Wooded ridgelands', 'Explore sparse upland groves on weathered ridges with atmospheric depth.'],
 ['stream-ridges-coast', 'Ridges to coast', 'Follow the wooded ridges down to layered cliffs, shallow inlets, and a softened water horizon.'],
 ['stream-alpine', 'Alpine snowline', 'Explore high ridges where snow follows the elevation above the green valleys.'],
+['stream-alpine-scree', 'Alpine Scree', 'Explore angular rock fields below the alpine cliffs.'],
 ['stream-wooded-dusk', 'Wooded ridgelands at dusk', 'See warm light on the ridges and cool shadows across the forest and inlets.'],
 ['stream-biomes', 'Dry ridges and wet groves', 'Follow slopes from dry ground to greener pockets where more trees take root.'],
 ['stream-windy-groves', 'Windy groves', 'Watch the crowns sway across the ridges. Respects your reduced-motion setting.'],
@@ -7900,7 +7910,7 @@ return {DEFAULT_SCENE_SEED,parseSceneSeed,seedFromSearch,scenes,isShowcaseScene,
 };
 m[30]=()=>{
 
-const {terrainY}=load(52);
+const {terrainY}=load(53);
 
 const FACADE_ATTR_SCALE = 8192;
 
@@ -8354,10 +8364,10 @@ m[33]=()=>{
 const {duskAirGLSL}=load(32);
 const {terrainControlShaders}=load(15);
 const {worldTileHeightAt}=load(1);
-const {sampleIndexedVegetationFootprint}=load(44);
-const {VEGETATION_TEMPLATES}=load(47);
+const {sampleIndexedVegetationFootprint}=load(45);
+const {VEGETATION_TEMPLATES}=load(48);
 
-const {selectBiomeGrove}=load(39);
+const {selectBiomeGrove}=load(40);
 const {groveWindVertexGLSL}=load(34);
 const {CLOUD_SHADE_PERIOD, cloudShadeGLSL}=load(31);
 
@@ -8668,7 +8678,7 @@ return {GROVE_WIND_PERIOD,GROVE_WIND_SPEED,createGroveWindClock,evaluateGroveWin
 };
 m[35]=()=>{
 
-const {terrainY}=load(52);
+const {terrainY}=load(53);
 
 const STREAMED_RIVER_MODEL = Object.freeze({
 kind: 'bounded-corridor-carved-river-valley',
@@ -9284,7 +9294,435 @@ return {STREAMED_RIVER_MODEL,createStreamedRiverCorridor,evaluateRiverCorridor,c
 };
 m[36]=()=>{
 
-const {terrainY}=load(52);
+const {terrainControlShaders}=load(15);
+const {createRidgedUplandSampler}=load(1);
+const {terrainY}=load(53);
+
+const STREAMED_TALUS_MODEL = Object.freeze({
+kind: 'instanced-alpine-talus-scree',
+researchReference: 'Musgrave, Kolb & Mace (SIGGRAPH 1989, https://doi.org/10.1145/74333.74337) — slope-driven talus scree accumulation below steep rocky faces',
+maxStonesPerTile: 10,
+maxWindowStones: 90,
+maxDrawsPerFrame: 1,
+minElevation: 0.22,
+minUpslopeGrade: 0.56,
+minUpslopeRise: 0.028,
+maxRestGrade: 0.95,
+embedDepth: 0.004,
+fadeEnd: 0.88,
+idleLoopWhenSettled: false,
+});
+
+const STREAMED_TALUS_LIMIT = STREAMED_TALUS_MODEL.maxWindowStones;
+const STRIDE = 8; // [x, anchorY, z, baseY, radius, height, cosYaw, sinYaw]
+
+function buildTalusRockTemplate() {
+const angles = [0.0, 1.02, 2.15, 3.12, 4.22, 5.28];
+const baseRadii = [0.98, 0.88, 1.04, 0.92, 1.00, 0.86];
+const midRadii = [0.84, 0.76, 0.90, 0.79, 0.86, 0.74];
+const midHeights = [0.46, 0.36, 0.52, 0.40, 0.48, 0.34];
+
+const verts = [];
+for (let i = 0; i < 6; i++) {
+verts.push(Math.cos(angles[i]) * baseRadii[i], -0.35, Math.sin(angles[i]) * baseRadii[i]);
+}
+for (let i = 0; i < 6; i++) {
+verts.push(Math.cos(angles[i] + 0.14) * midRadii[i], midHeights[i], Math.sin(angles[i] + 0.14) * midRadii[i]);
+}
+verts.push(-0.22, 1.00, -0.10);
+verts.push(0.24, 0.88, 0.14);
+
+const inds = [];
+for (let i = 0; i < 6; i++) {
+const n = (i + 1) % 6;
+const b0 = i, b1 = n, m0 = 6 + i, m1 = 6 + n;
+inds.push(b0, m0, b1);
+inds.push(b1, m0, m1);
+}
+const cap = [
+[6, 13, 7], [7, 13, 8], [8, 12, 9],
+[9, 12, 10], [10, 12, 11], [11, 13, 6],
+[8, 13, 12], [11, 12, 13],
+];
+for (const [a, b, c] of cap) inds.push(a, b, c);
+
+const footprintRing = [];
+for (let i = 0; i < 6; i++) {
+footprintRing.push([verts[i * 3], verts[i * 3 + 2]]);
+}
+
+return Object.freeze({
+vertices: Float32Array.from(verts),
+indices: Uint16Array.from(inds),
+triangles: inds.length / 3,
+footprintRing: Object.freeze(footprintRing.map(p => Object.freeze(p))),
+});
+}
+
+const TALUS_ROCK_TEMPLATE = buildTalusRockTemplate();
+
+function talusRandom(seed, x, z, index) {
+let v = (seed ^ Math.imul(x, 0x9e3779b1) ^ Math.imul(z, 0x85ebca77) ^ Math.imul(index + 1, 0xc2b2ae3d)) >>> 0;
+v = Math.imul(v ^ (v >>> 16), 0x7feb352d) >>> 0;
+v = Math.imul(v ^ (v >>> 15), 0x846ca68b) >>> 0;
+return ((v ^ (v >>> 16)) >>> 0) / 0x100000000;
+}
+
+const cross2 = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
+
+function evalTriangleY([a, b, c], p) {
+const area = cross2(a, b, c);
+if (!Number.isFinite(area) || area === 0) return NaN;
+return (cross2(b, c, p) * a.y + cross2(c, a, p) * b.y + cross2(a, b, p) * c.y) / area;
+}
+
+function clipRingEdge(poly, a, b, orient) {
+const out = [];
+for (let i = 0; i < poly.length; i++) {
+const from = poly[i], to = poly[(i + 1) % poly.length];
+const s = orient * cross2(a, b, from);
+const e = orient * cross2(a, b, to);
+if (s >= 0) out.push(from);
+if ((s < 0) !== (e < 0)) {
+const t = s / (s - e);
+out.push({ x: from.x + t * (to.x - from.x), z: from.z + t * (to.z - from.z) });
+}
+}
+return out;
+}
+
+function sampleIndexedTalusFootprint({ vertices, indices }, center, ring) {
+let left = center.x, right = center.x, near = center.z, far = center.z;
+for (let i = 0; i < ring.length; i++) {
+if (ring[i].x < left) left = ring[i].x;
+if (ring[i].x > right) right = ring[i].x;
+if (ring[i].z < near) near = ring[i].z;
+if (ring[i].z > far) far = ring[i].z;
+}
+let height;
+let minimum = Infinity;
+let maximum = -Infinity;
+for (let i = 0; i < indices.length; i += 3) {
+const a = indices[i] * 4, b = indices[i + 1] * 4, c = indices[i + 2] * 4;
+if (Math.min(vertices[a], vertices[b], vertices[c]) > right ||
+Math.max(vertices[a], vertices[b], vertices[c]) < left ||
+Math.min(vertices[a + 2], vertices[b + 2], vertices[c + 2]) > far ||
+Math.max(vertices[a + 2], vertices[b + 2], vertices[c + 2]) < near) continue;
+const tri = [
+{ x: vertices[a], y: vertices[a + 1], z: vertices[a + 2] },
+{ x: vertices[b], y: vertices[b + 1], z: vertices[b + 2] },
+{ x: vertices[c], y: vertices[c + 1], z: vertices[c + 2] },
+];
+const [p, q, r] = tri;
+const orient = Math.sign(cross2(p, q, r));
+if (!orient) continue;
+if (height === undefined &&
+cross2(p, q, center) * orient >= -1e-7 &&
+cross2(q, r, center) * orient >= -1e-7 &&
+cross2(r, p, center) * orient >= -1e-7) {
+height = evalTriangleY(tri, center);
+}
+const overlap = clipRingEdge(clipRingEdge(clipRingEdge(ring, p, q, orient), q, r, orient), r, p, orient);
+for (let k = 0; k < overlap.length; k++) {
+const y = evalTriangleY(tri, overlap[k]);
+if (y < minimum) minimum = y;
+if (y > maximum) maximum = y;
+}
+}
+if (!Number.isFinite(height) || !Number.isFinite(minimum) || !Number.isFinite(maximum)) {
+throw new RangeError('Talus footprint lies outside the submitted tile');
+}
+return { height, minimum, maximum };
+}
+
+const CANDIDATE_GRID = [];
+for (const gz of [4, 12, 20, 28]) {
+for (const gx of [4, 12, 20, 28]) CANDIDATE_GRID.push([gx, gz]);
+}
+
+const PROBE_DIRS = [
+[1, 0], [-1, 0], [0, 1], [0, -1],
+[1, 1], [-1, 1], [1, -1], [-1, -1],
+];
+
+function buildStreamedTalus(seed, tile) {
+const { vertexOrigin: [tx, tz] } = tile;
+const sampler = createRidgedUplandSampler(seed, tx, tz);
+const sampleH = (wx, wz) => sampler(seed, wx, wz);
+
+const records = [];
+const cap = STREAMED_TALUS_MODEL.maxStonesPerTile;
+const minElev = STREAMED_TALUS_MODEL.minElevation;
+const minUpGrade = STREAMED_TALUS_MODEL.minUpslopeGrade;
+const minUpRise = STREAMED_TALUS_MODEL.minUpslopeRise;
+const maxRestGrade = STREAMED_TALUS_MODEL.maxRestGrade;
+const embed = STREAMED_TALUS_MODEL.embedDepth;
+const ringTemplate = TALUS_ROCK_TEMPLATE.footprintRing;
+
+for (let i = 0; i < CANDIDATE_GRID.length && records.length / STRIDE < cap; i++) {
+const [gx, gz] = CANDIDATE_GRID[i];
+const jx = 2 * Math.floor(talusRandom(seed, tx, tz, i * 5) * 3) - 2;
+const jz = 2 * Math.floor(talusRandom(seed, tx, tz, i * 5 + 1) * 3) - 2;
+const x = (gx + jx) / 32;
+const z = (gz + jz) / 32;
+
+const wx = tx + x;
+const wz = tz + z;
+const h = sampleH(wx, wz);
+if (h < minElev) continue;
+
+const step = 2 / 32;
+const yC = terrainY(h);
+const gxSlope = (terrainY(sampleH(wx + step, wz)) - terrainY(sampleH(wx - step, wz))) / (2 * step);
+const gzSlope = (terrainY(sampleH(wx, wz + step)) - terrainY(sampleH(wx, wz - step))) / (2 * step);
+const localGrade = Math.hypot(gxSlope, gzSlope);
+if (localGrade > maxRestGrade) continue;
+
+let maxUpslopeGrade = 0;
+let maxUpslopeRise = 0;
+let nearWater = false;
+for (let d = 0; d < PROBE_DIRS.length; d++) {
+const [dx, dz] = PROBE_DIRS[d];
+for (const mult of [1, 2]) {
+const dist = Math.hypot(dx, dz) * step * mult;
+const nh = sampleH(wx + dx * step * mult, wz + dz * step * mult);
+if (nh < 0.12) { nearWater = true; break; }
+const rise = nh - h;
+if (rise > maxUpslopeRise) maxUpslopeRise = rise;
+const grade = (terrainY(nh) - yC) / dist;
+if (grade > maxUpslopeGrade) maxUpslopeGrade = grade;
+}
+if (nearWater) break;
+}
+if (nearWater || maxUpslopeGrade < minUpGrade || maxUpslopeRise < minUpRise) continue;
+
+const sizeT = talusRandom(seed, tx, tz, i * 5 + 2);
+const aspectT = talusRandom(seed, tx, tz, i * 5 + 3);
+const yaw = talusRandom(seed, tx, tz, i * 5 + 4) * Math.PI * 2;
+const radius = Math.fround(0.030 + 0.018 * sizeT);
+const height = Math.fround(0.022 + 0.016 * (0.55 * sizeT + 0.45 * aspectT));
+const c = Math.fround(Math.cos(yaw));
+const s = Math.fround(Math.sin(yaw));
+
+const footprint = ringTemplate.map(([px, pz]) => ({
+x: x + radius * (c * px + s * pz),
+z: z + radius * (-s * px + c * pz),
+}));
+const ground = sampleIndexedTalusFootprint(tile, { x, z }, footprint);
+const baseY = Math.fround(ground.minimum - embed);
+const anchorY = Math.fround(Math.max(ground.height, ground.maximum - 0.35 * height));
+records.push(x, anchorY, z, baseY, radius, height, c, s);
+}
+
+return Float32Array.from(records);
+}
+
+
+const talusVertex = terrainControlShaders()[0]
+.replace('layout(location=0) in vec4 v;', `
+layout(location=0) in vec3 templateVertex;
+layout(location=1) in vec4 root;
+layout(location=2) in vec4 shape;
+uniform vec2 talusAnchor;
+out float localHeight;
+`)
+.replace('void main(){', `void main(){
+  vec3 center = root.xyz - vec3(talusAnchor.x, 0., talusAnchor.y);
+  vec2 separation = abs(center.xz - lookAt.xz);
+  float fade = 1. - smoothstep(.56, ${STREAMED_TALUS_MODEL.fadeEnd}, max(separation.x, separation.y));
+  if (fade <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
+  vec3 p = templateVertex * vec3(shape.x, shape.y, shape.x) * fade;
+  vec4 v = vec4(center + vec3(shape.z * p.x + shape.w * p.z, p.y, -shape.w * p.x + shape.z * p.z), root.y);
+  if (templateVertex.y < 0.) v.y = root.w;
+  localHeight = max(0., templateVertex.y);`);
+
+const talusFragment = `#version 300 es
+precision highp float;
+in vec3 point;
+in float elevation;
+in float depth;
+in float localHeight;
+uniform vec3 eye;
+out vec4 color;
+void main() {
+  vec3 n = normalize(cross(dFdx(point), dFdy(point)));
+  if (!gl_FrontFacing) n = -n;
+  float sun = max(0., dot(n, normalize(vec3(-.55, 1., .35))));
+  float light = .48 + .52 * sun;
+  // Angular dark-slate to weathered-granite boulder palette with light alpine snow dusting on top faces.
+  vec3 darkRock = vec3(.30, .31, .33);
+  vec3 paleRock = vec3(.60, .57, .53);
+  vec3 albedo = mix(darkRock, paleRock, .35 + .45 * localHeight + .20 * clamp(n.y, 0., 1.));
+  float snow = smoothstep(.34, .48, point.y) * smoothstep(.55, .88, n.y) * .55;
+  albedo = mix(albedo, vec3(.80, .85, .89), snow);
+  vec3 lit = albedo * light;
+  float travel = max(length(point - eye) - .55, 0.);
+  float fog = min(.72, 1. - exp(-travel * .65 * exp(-1.7 * max((eye.y + point.y) * .5, 0.))));
+  color = vec4(mix(lit, vec3(.37, .54, .62), fog), 1.);
+}`;
+
+function createStreamedTalus(gl, seed, origin) {
+const program = gl.createProgram();
+if (!program) throw new Error('Could not allocate streamed talus program');
+const buffers = [];
+let vao = null;
+let disposed = false;
+let count = 0;
+let uploads = 0;
+let bytes = 0;
+let talusDraws = 0;
+let publishedKey = null;
+let uploadFailed = false;
+
+const packed = new Float32Array(STREAMED_TALUS_LIMIT * STRIDE);
+
+function dispose() {
+if (disposed) return;
+disposed = true;
+count = 0;
+bytes = 0;
+if (!gl.isContextLost()) {
+if (vao) gl.deleteVertexArray(vao);
+for (const b of buffers) gl.deleteBuffer(b);
+gl.deleteProgram(program);
+}
+buffers.length = 0;
+vao = null;
+}
+
+function uploadBuffer(target, dataOrSize) {
+const b = gl.createBuffer();
+if (!b) throw new Error('Could not allocate streamed talus buffer');
+buffers.push(b);
+gl.bindBuffer(target, b);
+gl.bufferData(target, dataOrSize, typeof dataOrSize === 'number' ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+bytes += typeof dataOrSize === 'number' ? dataOrSize : dataOrSize.byteLength;
+return b;
+}
+
+try {
+for (const [kind, body] of [[gl.VERTEX_SHADER, talusVertex], [gl.FRAGMENT_SHADER, talusFragment]]) {
+const shader = gl.createShader(kind);
+if (!shader) throw new Error('Could not allocate streamed talus shader');
+try {
+gl.shaderSource(shader, body);
+gl.compileShader(shader);
+if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+gl.attachShader(program, shader);
+} finally {
+gl.deleteShader(shader);
+}
+}
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+
+const instances = uploadBuffer(gl.ARRAY_BUFFER, packed.byteLength);
+vao = gl.createVertexArray();
+if (!vao) throw new Error('Could not allocate streamed talus VAO');
+gl.bindVertexArray(vao);
+uploadBuffer(gl.ARRAY_BUFFER, TALUS_ROCK_TEMPLATE.vertices);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+uploadBuffer(gl.ELEMENT_ARRAY_BUFFER, TALUS_ROCK_TEMPLATE.indices);
+gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+for (const loc of [1, 2]) {
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, STRIDE * 4, (loc - 1) * 16);
+gl.vertexAttribDivisor(loc, 1);
+}
+gl.bindVertexArray(null);
+gl.bindBuffer(gl.ARRAY_BUFFER, null);
+if (gl.getError() !== gl.NO_ERROR) throw new Error('Streamed talus setup failed');
+
+const u = Object.fromEntries(
+['eye', 'lookAt', 'aspect', 'talusAnchor'].map(k => [k, gl.getUniformLocation(program, k)]),
+);
+const indexCount = TALUS_ROCK_TEMPLATE.indices.length;
+
+return {
+prepare(tile) {
+return {
+tx: tile.tx,
+tz: tile.tz,
+lod: tile.lod,
+records: buildStreamedTalus(seed, tile),
+};
+},
+publish(visibleSlots) {
+if (disposed || gl.isContextLost()) return;
+const keyParts = [];
+let end = 0;
+for (const slot of visibleSlots) {
+if (!slot.talus || !slot.talus.records.length) continue;
+keyParts.push(`${slot.talus.tx},${slot.talus.tz}:${slot.talus.lod}`);
+const rec = slot.talus.records;
+if (end + rec.length > packed.length) {
+throw new Error('Streamed talus exceeds per-window instance cap');
+}
+packed.set(rec, end);
+const dx = slot.origin[0] - origin[0];
+const dz = slot.origin[1] - origin[1];
+for (let i = end; i < end + rec.length; i += STRIDE) {
+packed[i] += dx;
+packed[i + 2] += dz;
+}
+end += rec.length;
+}
+const key = keyParts.sort().join('|');
+if (key === publishedKey) return;
+count = 0;
+publishedKey = null;
+uploadFailed = false;
+if (!end) {
+publishedKey = key;
+return;
+}
+gl.bindBuffer(gl.ARRAY_BUFFER, instances);
+for (let attempt = 0; attempt < 2 && !gl.isContextLost(); attempt++) {
+gl.bufferSubData(gl.ARRAY_BUFFER, 0, packed.subarray(0, end));
+if (gl.getError() === gl.NO_ERROR && !gl.isContextLost()) {
+count = end / STRIDE;
+uploads += 1;
+publishedKey = key;
+break;
+}
+}
+gl.bindBuffer(gl.ARRAY_BUFFER, null);
+uploadFailed = !count;
+},
+draw(anchor, eye, target, aspect) {
+talusDraws = 0;
+if (!count || disposed || gl.isContextLost()) return;
+gl.useProgram(program);
+gl.uniform3fv(u.eye, eye);
+gl.uniform3fv(u.lookAt, target);
+gl.uniform1f(u.aspect, aspect);
+gl.uniform2f(u.talusAnchor, anchor[0] - origin[0], anchor[1] - origin[1]);
+gl.bindVertexArray(vao);
+gl.drawElementsInstanced(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0, count);
+gl.bindVertexArray(null);
+talusDraws = 1;
+},
+stats: () => ({
+talusStones: count,
+talusDraws,
+talusTriangles: count * TALUS_ROCK_TEMPLATE.triangles,
+talusBytes: disposed ? 0 : bytes,
+talusUploads: uploads,
+talusFailed: uploadFailed,
+}),
+dispose,
+};
+} catch (error) {
+dispose();
+throw error;
+}
+}
+return {STREAMED_TALUS_MODEL,STREAMED_TALUS_LIMIT,TALUS_ROCK_TEMPLATE,sampleIndexedTalusFootprint,buildStreamedTalus,createStreamedTalus};
+};
+m[37]=()=>{
+
+const {terrainY}=load(53);
 
 const STREAMED_TRAIL_MODEL = Object.freeze({
 kind: 'terrain-conforming-upland-footpath',
@@ -10030,7 +10468,7 @@ gl.deleteProgram(program);
 }
 return {STREAMED_TRAIL_MODEL,createStreamedTrailCorridor,tileIntersectsTrail,isInsideTrailCorridor,buildTrailTileMesh,createStreamedTrail};
 };
-m[37]=()=>{
+m[38]=()=>{
 const STREAM_ENDURANCE_PLAN=Object.freeze({
 id:'PRISM-QA-STREAM-V1',warmupMs:10000,measureMs:300000,windowMs:30000,
 minIntervals:120,maxIntervals:65536,maxLegs:4096,
@@ -10129,8 +10567,8 @@ report:()=>report,
 }
 return {STREAM_ENDURANCE_PLAN,selectStreamingEndurance,createStreamingEnduranceDriver};
 };
-m[38]=()=>{
-const {coastalViewRay,createTerrainPicker}=load(40);
+m[39]=()=>{
+const {coastalViewRay,createTerrainPicker}=load(41);
 
 function makeTerrainTapTracker(slop=7){
 const active=new Map();
@@ -10207,7 +10645,7 @@ return { reset(){lastTerrain=undefined;pick=undefined;taps.reset();if(armed)labe
 }
 return {makeTerrainTapTracker,attachTerrainInspector};
 };
-m[39]=()=>{
+m[40]=()=>{
 function terrainMoistureCorners(seed, x, z) {
 const cellX = Math.floor(x / 2), cellZ = Math.floor(z / 2);
 function corner(cx, cz) {
@@ -10248,7 +10686,7 @@ return Float32Array.from(selected);
 }
 return {terrainMoistureCorners,wetnessAtRoot,selectBiomeGrove};
 };
-m[40]=()=>{
+m[41]=()=>{
 const eps=1e-10;
 const finite3=v=>v?.length===3&&Number.isFinite(v[0])&&Number.isFinite(v[1])&&Number.isFinite(v[2]);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
@@ -10313,7 +10751,7 @@ return hit;
 }
 return {coastalViewRay,createTerrainPicker};
 };
-m[41]=()=>{
+m[42]=()=>{
 const profiles = new Map();
 const scenes = new Map();
 for (const [hash, profile, scene] of [
@@ -10334,6 +10772,7 @@ for (const [hash, profile, scene] of [
 ['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon+foam', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true,shorelineFoam:true}, 'stream-surf-inlets'],
 ['#large-world+compact+ridges+material+air+forest+strata+shallows+horizon+river', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,strata:true,shallows:true,waterHorizonFade:true,river:true}, 'stream-river-valley'],
 ['#large-world+compact+ridges+material+alpine', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,alpine:true}, 'stream-alpine'],
+['#large-world+compact+ridges+material+alpine+talus', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,alpine:true,talus:true}, 'stream-alpine-scree'],
 ['#large-world+compact+ridges+material+air+forest+dusk', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,dusk:true}, 'stream-wooded-dusk'],
 ['#large-world+compact+ridges+material+air+forest+biomes', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true}, 'stream-biomes'],
 ['#large-world+compact+ridges+material+air+forest+biomes+clouds', {adaptive:true,haze:true,large:true,compact:true,ridges:true,material:true,air:true,forest:true,biomes:true,clouds:true}, 'stream-cloud-shade'],
@@ -10350,7 +10789,7 @@ const terrainProfileForHash = hash => profiles.get(hash);
 const streamingSceneHash = scene => scenes.get(scene);
 return {terrainProfileForHash,streamingSceneHash};
 };
-m[42]=()=>{
+m[43]=()=>{
 function createTerrainResidency({ createTile, retireTile, selectVariant = null }) {
 if (typeof createTile !== 'function' || typeof retireTile !== 'function')
 throw new TypeError('Tile lifecycle callbacks are required');
@@ -10435,7 +10874,7 @@ sweep();
 }
 return {createTerrainResidency};
 };
-m[43]=()=>{
+m[44]=()=>{
 
 const TERRAIN_STREAM_VIEW_MODEL = Object.freeze({
 kind: 'continuous-resident-window-terrain-view',
@@ -10634,9 +11073,9 @@ return `${clamp(focus[0], x - 1, x + 1)},${clamp(focus[1], z - 1, z + 1)}`;
 }
 return {TERRAIN_STREAM_VIEW_MODEL,createTerrainStreamView,createTerrainLodFocus};
 };
-m[44]=()=>{
-const {VEGETATION_STRIDE}=load(45);
-const {VEGETATION_TEMPLATES}=load(47);
+m[45]=()=>{
+const {VEGETATION_STRIDE}=load(46);
+const {VEGETATION_TEMPLATES}=load(48);
 
 const CLEARANCE = 1e-6; // Float32 transform/readback tolerance in scene units.
 const cross = (a, b, p) => (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
@@ -10761,8 +11200,8 @@ return { records, groups: packet.groups };
 }
 return {sampleIndexedVegetationFootprint,createVegetationGroundSampler,groundVegetationPacket};
 };
-m[45]=()=>{
-const {heightAt, terrainY}=load(52);
+m[46]=()=>{
+const {heightAt, terrainY}=load(53);
 
 const VEGETATION_LIMIT = 256;
 const VEGETATION_STRIDE = 9;
@@ -10824,7 +11263,7 @@ return { records, groups: groups.filter(group => group.count > 0) };
 }
 return {VEGETATION_LIMIT,VEGETATION_STRIDE,createVegetationLayout,createVegetationPacket};
 };
-m[46]=()=>{
+m[47]=()=>{
 const {createRenderer}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -10833,10 +11272,10 @@ getAtmospherePreset,}=load(16);
 const {DAYLIGHT_UNIFORM_NAMES,
 applyDaylightUniforms,
 getDaylightPreset,}=load(21);
-const {VEGETATION_STRIDE}=load(45);
-const {VEGETATION_TEMPLATES}=load(47);
-const {groundVegetationPacket}=load(44);
-const {createVegetationPacket}=load(45);
+const {VEGETATION_STRIDE}=load(46);
+const {VEGETATION_TEMPLATES}=load(48);
+const {groundVegetationPacket}=load(45);
+const {createVegetationPacket}=load(46);
 
 const VEGETATION_WIND_MODEL = Object.freeze({
 kind: 'height-weighted-vertex-sway',
@@ -11230,7 +11669,7 @@ if (!gl.isContextLost()) terrain.dispose();
 }
 return {groundVegetationPacket,createVegetationPacket,VEGETATION_WIND_MODEL,normalizeVegetationWind,createVegetationRenderer};
 };
-m[47]=()=>{
+m[48]=()=>{
 function radial(sides, rings, phase = 0) {
 const values = [], indices = [];
 const rows = rings.map(([y, radius], ring) => {
@@ -11261,7 +11700,7 @@ broadleaf: radial(8, [[0.26, 0], [0.50, 0.95], [0.72, 1], [0.92, 0.57], [1, 0]],
 });
 return {VEGETATION_TEMPLATES};
 };
-m[48]=()=>{
+m[49]=()=>{
 const {controlShaders}=load(15);
 const {ATMOSPHERE_GLSL,
 ATMOSPHERE_UNIFORM_NAMES,
@@ -11932,7 +12371,7 @@ dispose,
 }
 return {WATER_WAVE_MODEL,normalizeWaterWave,createWaterDemoRenderer};
 };
-m[49]=()=>{
+m[50]=()=>{
 const {isShowcaseScene, isStreamingScene, parseSceneSeed, readSavedScenePreset, readSceneLabPreset, readScenePreset, scenes, sceneSetupUrl, sceneViewerUrl}=load(29);
 
 const form = document.getElementById('preset');
@@ -12132,8 +12571,8 @@ checkUpdate.disabled = false;
 }
 return {};
 };
-m[50]=()=>{
-const {terrainY}=load(52);
+m[51]=()=>{
+const {terrainY}=load(53);
 
 function addSettlementControl(terrain, props) {
 const vertices = [...terrain.vertices], indices = [...terrain.indices];
@@ -12178,18 +12617,18 @@ return {vertices:Float32Array.from(vertices),indices:Uint16Array.from(indices)};
 }
 return {addSettlementControl};
 };
-m[51]=()=>{
-const {terrainProfileForHash}=load(41);
-const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(37);
+m[52]=()=>{
+const {terrainProfileForHash}=load(42);
+const {createStreamingEnduranceDriver, selectStreamingEndurance}=load(38);
 const {createRidgedUplandSampler, createWorldTerrainTile}=load(1);
 const {createTerrainUploadRecovery, createTerrainWindowRenderer}=load(6);
-const {createTerrainStreamView, createTerrainLodFocus}=load(43);
+const {createTerrainStreamView, createTerrainLodFocus}=load(44);
 const {createGroveWindClock}=load(34);
 const {carveRiverHeight,
 createStreamedRiverCorridor,
 isInsideRiverChannel,}=load(35);
 const {createStreamedTrailCorridor,
-isInsideTrailCorridor,}=load(36);
+isInsideTrailCorridor,}=load(37);
 
 const canvas = document.querySelector('canvas');
 const status = document.querySelector('#status');
@@ -12340,12 +12779,21 @@ canvas.dataset.trailDraws = String(stats.trailDraws);
 canvas.dataset.trailBytes = String(stats.trailBytes);
 canvas.dataset.trailUploads = String(stats.trailUploads);
 }
+if (terrainMode?.talus) {
+canvas.dataset.talusStones = String(stats.talusStones);
+canvas.dataset.talusDraws = String(stats.talusDraws);
+canvas.dataset.talusTriangles = String(stats.talusTriangles);
+canvas.dataset.talusBytes = String(stats.talusBytes);
+canvas.dataset.talusUploads = String(stats.talusUploads);
+}
 if (adaptiveLod) {
 canvas.dataset.fineTiles = String(stats.fineTiles);
 canvas.dataset.drawnTriangles = String(stats.drawnTriangles);
 }
 
-if (!state.ready) {
+if (stats.talusFailed) {
+setStatus('Terrain rendered. Rock upload unavailable.');
+} else if (!state.ready) {
 setStatus('Loading nearby terrain…');
 } else if (state.needsFrame) {
 setStatus(`Moving toward ${state.target.join(', ')} · Tile ${state.activeCenter.join(', ')} · ${stats.visibleTiles} visible tiles · Seed ${seed}`);
@@ -12357,7 +12805,7 @@ if (stats.forestFailed) setStatus('Terrain rendered. Forest upload unavailable.'
 let keepMeasuring=false;
 if(endurance&&state.ready&&state.view) {
 const measurement={
-timestamp,ok:!stats.forestFailed,center:state.activeCenter,
+timestamp,ok:!stats.forestFailed&&!stats.talusFailed,center:state.activeCenter,
 settled:!state.needsFrame&&!work.pending&&!requested,
 visible:document.visibilityState==='visible',reducedMotion:Boolean(reducedQuery.matches),
 contextEpoch,profile:`${location.hash}:${w}x${h}:${devicePixelRatio||1}`,
@@ -12430,6 +12878,7 @@ excludePoint: riverCorridor
 } : null,
 streamedRiver: riverCorridor ? { corridor: riverCorridor } : null,
 streamedTrail: trailCorridor ? { corridor: trailCorridor } : null,
+streamedTalus: terrainMode?.talus ? { seed, origin: [originX, originZ] } : null,
 shareIndices: true,
 haze: terrainMode?.haze === true,
 selectVariant: adaptiveLod ? (x, z, plan) => `${x-originX},${z-originZ}` === plan ? 'fine' : 'coarse' : null,
@@ -12532,7 +12981,7 @@ type: 'module', updateViaCache: 'none'
 }
 return {};
 };
-m[52]=()=>{
+m[53]=()=>{
 function heightAt(seed, x, z) {
 if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
 throw new RangeError('seed must be an unsigned 32-bit integer');
@@ -12583,5 +13032,5 @@ return Math.max(0, elevation) * 0.62;
 }
 return {heightAt,terrainY};
 };
-const routes={"scene-lab.html":49,"terrain-stream.html":51};
+const routes={"scene-lab.html":50,"terrain-stream.html":52};
 await load(routes[new URL(location.href).pathname.split('/').pop()]??7);
